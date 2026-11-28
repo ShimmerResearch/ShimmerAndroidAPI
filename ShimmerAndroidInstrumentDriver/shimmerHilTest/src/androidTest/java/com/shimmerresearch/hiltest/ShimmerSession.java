@@ -378,7 +378,9 @@ final class ShimmerSession implements AutoCloseable {
 	 * Why the unit will not log to its SD card, or null if nothing says it won't. Docked, or on USB
 	 * (Shimmer3R), the firmware ACKs a start of logging and then ignores it (LogAndStream v1.01.002 on
 	 * Shimmer3, v1.01.004 on Shimmer3R). The driver marks the unit logging on that ACK, so the API's
-	 * state shows logging with nothing logged. Taken from the status the connect read.
+	 * state shows logging with nothing logged. Firmware with DEV-1431 refuses the start with a NACK
+	 * instead, and the API leaves the unit not logging; either way nothing is logged, so the
+	 * scenarios that need a log still check this first. Taken from the status the connect read.
 	 */
 	String whyCannotLog() {
 		ShimmerBluetooth d = device();
