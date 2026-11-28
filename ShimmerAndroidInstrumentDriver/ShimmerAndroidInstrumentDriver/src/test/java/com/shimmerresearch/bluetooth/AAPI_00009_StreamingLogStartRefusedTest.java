@@ -194,6 +194,15 @@ public class AAPI_00009_StreamingLogStartRefusedTest {
 		return withCrc(new byte[] {ShimmerObject.NACK_COMMAND_PROCESSED}, crcMode);
 	}
 
+	/** The battery reading vbattReply() carries */
+	private static final int VBATT_ADC = 0x0B24;
+
+	/** [ACK][INSTREAM_CMD_RESPONSE][VBATT_RESPONSE][ADC, LSB first][charger status] */
+	private static byte[] vbattReply(BT_CRC_MODE crcMode) {
+		return withCrc(new byte[] {ShimmerObject.ACK_COMMAND_PROCESSED, ShimmerObject.INSTREAM_CMD_RESPONSE,
+				ShimmerObject.VBATT_RESPONSE, 0x24, 0x0B, (byte) 0x80}, crcMode);
+	}
+
 	/** The frame followed by the link CRC over all of it, low byte first */
 	private static byte[] withCrc(byte[] frame, BT_CRC_MODE crcMode) {
 		byte[] crc = ShimmerCrc.shimmerUartCrcCalc(frame, frame.length);
@@ -308,6 +317,82 @@ public class AAPI_00009_StreamingLogStartRefusedTest {
 					dataPacket(payload(2), crcMode), new byte[] {ShimmerObject.DATA_PACKET});
 			assertTrue("the start still waits for its reply", device.mWaitForAck);
 			assertTrue("no refusal", device.logStartsRefused.isEmpty() && device.commandsRefused.isEmpty());
+		});
+	}
+
+	/**
+	 * The refusal with no data packet before it: readBattery() writes its read
+	 * straight to the socket while streaming, and the firmware answers the read
+	 * and refuses the queued start at the same packet boundary, so the NACK comes
+	 * straight after the battery reply. AAPI_00005 has the same for a bare ACK,
+	 * which the Android HIL met on a Shimmer3 with no link CRC.
+	 */
+	private void refusedStraightAfterAnUnqueuedReadsReply(BT_CRC_MODE crcMode, int readSize) {
+		QueueShimmer device = streamingShimmer3r(crcMode);
+		startSdLoggingWhileStreaming(device);
+		device.readBattery();
+		receive(device, readSize, dataPacket(payload(1), crcMode), vbattReply(crcMode), bareNack(crcMode),
+				dataPacket(payload(2), crcMode), dataPacket(payload(3), crcMode), new byte[] {ShimmerObject.DATA_PACKET});
+		assertRefused(device);
+		assertEquals("the battery reply is decoded", VBATT_ADC, device.getBattStatusDetails().getBattAdcValue(), 0);
+		assertParsed(device, payload(1), payload(2), payload(3));
+		assertBuffered(device, ShimmerObject.DATA_PACKET);
+		assertEquals("bytes skipped to find the next frame", 0, device.bytesSkipped);
+	}
+
+	@Test
+	public void aRefusalStraightAfterAnUnqueuedReadsReplyWithoutACrc() throws Exception {
+		forEveryReadSize(readSize -> refusedStraightAfterAnUnqueuedReadsReply(BT_CRC_MODE.OFF, readSize));
+	}
+
+	@Test
+	public void aRefusalStraightAfterAnUnqueuedReadsReplyWithAOneByteCrc() throws Exception {
+		forEveryReadSize(readSize -> refusedStraightAfterAnUnqueuedReadsReply(BT_CRC_MODE.ONE_BYTE_CRC, readSize));
+	}
+
+	@Test
+	public void aRefusalStraightAfterAnUnqueuedReadsReplyWithATwoByteCrc() throws Exception {
+		forEveryReadSize(readSize -> refusedStraightAfterAnUnqueuedReadsReply(BT_CRC_MODE.TWO_BYTE_CRC, readSize));
+	}
+
+	/**
+	 * A 0xFE at the start of the buffer whose next bytes are not a NACK's CRC is
+	 * not taken for a refusal either: the start still waits for its reply
+	 */
+	@Test
+	public void aFeAtTheStartOfTheBufferWhoseCrcDoesNotMatchIsNotARefusal() throws Exception {
+		forEveryReadSize(readSize -> {
+			BT_CRC_MODE crcMode = BT_CRC_MODE.TWO_BYTE_CRC;
+			QueueShimmer device = streamingShimmer3r(crcMode);
+			startSdLoggingWhileStreaming(device);
+			device.readBattery();
+			receive(device, readSize, dataPacket(payload(1), crcMode), vbattReply(crcMode),
+					new byte[] {ShimmerObject.NACK_COMMAND_PROCESSED, 0x11, 0x22},
+					dataPacket(payload(2), crcMode), new byte[] {ShimmerObject.DATA_PACKET});
+			assertTrue("the start still waits for its reply", device.mWaitForAck);
+			assertTrue("no refusal", device.logStartsRefused.isEmpty() && device.commandsRefused.isEmpty());
+			assertEquals(VBATT_ADC, device.getBattStatusDetails().getBattAdcValue(), 0);
+			assertParsed(device, payload(1), payload(2));
+		});
+	}
+
+	/**
+	 * Nor is a NACK at the start of the buffer with no command waiting for a
+	 * reply: an unqueued read is never refused, so there is nothing to fail
+	 */
+	@Test
+	public void aNackAtTheStartOfTheBufferWithNoCommandInFlightIsIgnored() throws Exception {
+		forEveryReadSize(readSize -> {
+			BT_CRC_MODE crcMode = BT_CRC_MODE.ONE_BYTE_CRC;
+			QueueShimmer device = streamingShimmer3r(crcMode);
+			device.readBattery();
+			receive(device, readSize, dataPacket(payload(1), crcMode), vbattReply(crcMode), bareNack(crcMode),
+					dataPacket(payload(2), crcMode), new byte[] {ShimmerObject.DATA_PACKET});
+			assertTrue("no refusal", device.logStartsRefused.isEmpty() && device.commandsRefused.isEmpty());
+			assertTrue(device.isStreaming());
+			assertEquals(VBATT_ADC, device.getBattStatusDetails().getBattAdcValue(), 0);
+			assertParsed(device, payload(1), payload(2));
+			assertBuffered(device, ShimmerObject.DATA_PACKET);
 		});
 	}
 

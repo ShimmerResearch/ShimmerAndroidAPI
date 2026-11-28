@@ -1209,6 +1209,70 @@ public class Shimmer extends ShimmerBluetooth{
 		return true;
 	}
 
+	/**
+	 * Handles a NACK at the very start of the buffer, with no data packet before
+	 * it: the queued command in flight refused (DEV-1431). It arrives there for the
+	 * reasons an ACK does (see processAckAtStartOfBuffer()). readBattery() and
+	 * readStatusLogAndStream() write their reads straight to the socket, and the
+	 * firmware queues its replies in order at whatever packet boundary it reaches
+	 * (log-and-stream-common docs/SHIMMER3_BT_COMMUNICATION_PROTOCOL.md section
+	 * 6.3), so a refused log start's NACK can come straight after a read's reply.
+	 * The unit's data packets are also paused for about 100 ms after
+	 * STOP_LOGGING_ONLY_COMMAND (DEV-1291). processPacket() only looks for a NACK
+	 * after a data packet, so it threw this one away. The ACK timer then took
+	 * START_LOGGING_ONLY_COMMAND for started, the false success DEV-1431 is
+	 * about.
+	 * <p>
+	 * It is taken only while a queued command waits for its ACK, and only when the
+	 * bytes after it are a bare NACK's: with a link CRC, its CRC (C5, or C5 56);
+	 * without one, a data packet and then the start of the next frame, as for a
+	 * bare ACK. A 0xFE data byte the parser resyncs onto is therefore not taken
+	 * for one.
+	 *
+	 * @return true while the bytes at the start of the buffer are taken, or may
+	 *         still turn out to be such a NACK
+	 */
+	private boolean processNackAtStartOfBuffer() {
+		if(!mWaitForAck){
+			return false;
+		}
+		byte[] allBytes = mByteArrayOutputStream.toByteArray();
+		if(allBytes.length==0 || allBytes[0]!=NACK_COMMAND_PROCESSED){
+			return false;
+		}
+		int numCrcBytes = mBtCommsCrcModeCurrent.getNumCrcBytes();
+		if(mBtCommsCrcModeCurrent!=BT_CRC_MODE.OFF){
+			for(int i=1;i<allBytes.length && i<=numCrcBytes;i++){
+				if(allBytes[i]!=BARE_NACK_CRC[i-1]){
+					return false;
+				}
+			}
+			if(allBytes.length<1+numCrcBytes){
+				return true; //wait for the rest of the NACK's CRC
+			}
+		}
+		else {
+			if(allBytes.length==1){
+				return true; //wait for what follows the NACK
+			}
+			int nextFrameIndex = 1+getPacketSizeWithCrc()+1;
+			if(allBytes[1]!=DATA_PACKET){
+				return false;
+			}
+			if(allBytes.length<=nextFrameIndex){
+				return true; //wait for the data packet after the NACK, and the start of the frame after that
+			}
+			if(allBytes[nextFrameIndex]!=DATA_PACKET && allBytes[nextFrameIndex]!=ACK_COMMAND_PROCESSED
+					&& allBytes[nextFrameIndex]!=NACK_COMMAND_PROCESSED){
+				return false;
+			}
+		}
+		printLogDataForDebugging("NACK RECEIVED IN STREAM, with no data packet before it");
+		clearSingleDataPacketFromBuffers(allBytes, 1+numCrcBytes); //clear the NACK and its CRC
+		processNackFromCommand();
+		return true;
+	}
+
 
 	@Override
 	protected void processWhileStreaming() {
@@ -1235,9 +1299,9 @@ public class Shimmer extends ShimmerBluetooth{
 
 		while(true){
 			int size = mByteArrayOutputStream.size();
-			if(processAckAtStartOfBuffer()){
+			if(processAckAtStartOfBuffer() || processNackAtStartOfBuffer()){
 				if(size == mByteArrayOutputStream.size()){
-					break; //wait for the rest of the ACK's frame
+					break; //wait for the rest of the ACK's or NACK's frame
 				}
 				continue;
 			}
