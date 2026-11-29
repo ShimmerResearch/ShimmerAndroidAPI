@@ -1,28 +1,28 @@
 # Introduction
-This API can be used to communicate with a Shimmer3 device via Bluetooth. A good starting point will be the [quick start guide](https://github.com/ShimmerEngineering/ShimmerAndroidAPI/wiki/Quick-Start-Guide) and the [wiki](https://github.com/ShimmerEngineering/ShimmerAndroidAPI/wiki). Also other important resource will be the [start guide for Android Studio 2024.2.1 Patch 2](https://github.com/ShimmerEngineering/ShimmerAndroidAPI/wiki/Guide-for-Android-Studio-2024.2.1-Patch-2).
+This API can be used to communicate with a Shimmer3 device via Bluetooth. A good starting point will be the [quick start guide](https://github.com/ShimmerResearch/ShimmerAndroidAPI/wiki/Quick-Start-Guide) and the [wiki](https://github.com/ShimmerResearch/ShimmerAndroidAPI/wiki). Also other important resource will be the [start guide for Android Studio 2024.2.1 Patch 2](https://github.com/ShimmerResearch/ShimmerAndroidAPI/wiki/Guide-for-Android-Studio-2024.2.1-Patch-2).
 
 
 # ShimmerAndroidAPI 
 
 The Shimmer Android API is currently in a BETA development state, users are free to use and provide feedback. 
 
-The latest version can be found [here](https://github.com/ShimmerEngineering/ShimmerAndroidAPI/releases).
+The latest version can be found [here](https://github.com/ShimmerResearch/ShimmerAndroidAPI/releases).
 
-We recommend first time users go through the [wiki](https://github.com/ShimmerEngineering/ShimmerAndroidAPI/wiki). 
+We recommend first time users go through the [wiki](https://github.com/ShimmerResearch/ShimmerAndroidAPI/wiki). 
 
 # Shimmer3R
 
-Integration [notes](https://github.com/ShimmerEngineering/ShimmerAndroidAPI/wiki/Shimmer3R-Integration-Notes)
+Integration [notes](https://github.com/ShimmerResearch/ShimmerAndroidAPI/wiki/Shimmer3R-Integration-Notes)
 
 # Important ~ Migration to Github Packages
 With JFrog removing services we have migrated to using Github Packages. This would be a good [starting point](https://docs.github.com/en/packages/learn-github-packages/installing-a-package).
-https://github.com/ShimmerEngineering?tab=packages&repo_name=ShimmerAndroidAPI 
+https://github.com/orgs/ShimmerResearch/packages?repo_name=ShimmerAndroidAPI 
 with the following above we have made available the last two versions which were on JFrog 3.0.73 and 3.0.74
 
 the following is also relevant that the Shimmer Java Android API is not a public repository
-https://github.com/ShimmerEngineering?tab=packages&repo_name=Shimmer-Java-Android-API
+https://github.com/orgs/ShimmerResearch/packages?repo_name=Shimmer-Java-Android-API
 
-In order to build the ShimmerAndroidInstrumentDriver, you will need to open its [build.gradle](https://github.com/ShimmerEngineering/ShimmerAndroidAPI/blob/master/ShimmerAndroidInstrumentDriver/build.gradle) file, and update the below sections with your own GitHub user credentials (typically a username, and acccess token entered in the password field). Note that **both** maven {} blocks need to be updated.
+In order to build the ShimmerAndroidInstrumentDriver, you will need to open its [build.gradle](https://github.com/ShimmerResearch/ShimmerAndroidAPI/blob/master/ShimmerAndroidInstrumentDriver/build.gradle) file, and update the below sections with your own GitHub user credentials (typically a username, and acccess token entered in the password field). Note that **both** maven {} blocks need to be updated.
 ````
 allprojects {
     repositories {
@@ -34,7 +34,7 @@ allprojects {
          // Update credentials here
         }
 ````
-Also, see [this page](https://github.com/ShimmerEngineering/ShimmerAndroidAPI/wiki/Importing-Library-From-Github-Packages) for more details.
+Also, see [this page](https://github.com/ShimmerResearch/ShimmerAndroidAPI/wiki/Importing-Library-From-Github-Packages) for more details.
 
 
 # Important ~ Migration to JFrog
