@@ -59,6 +59,18 @@ public class Shimmer3BLEAndroid extends ShimmerBluetooth implements Serializable
     final String TxID_Shimmer3R = "65333333-A115-11E2-9E9A-0800200CA101";
     final String RxID_Shimmer3R = "65333333-A115-11E2-9E9A-0800200CA102";
     final String ServiceID_Shimmer3R = "65333333-A115-11E2-9E9A-0800200CA100";
+
+    /**
+     * The most bytes written to a Shimmer3R's IF820 at once (DEV-1645). Its module firmware
+     * v1.4.16.16, on every Shimmer3R shipped, never answers a single BLE write of 64 bytes or more:
+     * a 132-byte SET_INFOMEM sent whole goes unanswered, and that connection answers nothing more.
+     * On the bench, 20-byte pieces were acknowledged every time, on CA101 written with response as
+     * on CA102. 20 is FastBle's default split size, and what one write carries at the smallest MTU.
+     */
+    public static final int SHIMMER3R_MAX_WRITE = 20;
+
+    /** True for a Shimmer3R, whose writes go in pieces of at most {@link #SHIMMER3R_MAX_WRITE}. */
+    private boolean mIsShimmer3R = false;
     String TxID = "";
     String RxID = "";
     String ServiceID = "";
@@ -92,6 +104,7 @@ public class Shimmer3BLEAndroid extends ShimmerBluetooth implements Serializable
      */
     public Shimmer3BLEAndroid(int hardwareID, String mac, Handler handler){
         if (hardwareID== ShimmerVerDetails.HW_ID.SHIMMER_3R){
+            mIsShimmer3R = true;
             sid = UUID.fromString(ServiceID_Shimmer3R);
             txid = UUID.fromString(TxID_Shimmer3R);
             rxid = UUID.fromString(RxID_Shimmer3R);
@@ -364,7 +377,8 @@ public class Shimmer3BLEAndroid extends ShimmerBluetooth implements Serializable
 
     @Override
     public void writeBytes(byte[] bytes) {
-        BleManager.getInstance().write(mBleDevice, sid.toString(), txid.toString(), bytes, false, new BleWriteCallback() {
+        boolean split = splitForShimmer3R(mIsShimmer3R, bytes.length);
+        BleManager.getInstance().write(mBleDevice, sid.toString(), txid.toString(), bytes, split, new BleWriteCallback() {
             @Override
             public void onWriteSuccess(int current, int total, byte[] justWrite) {
                 System.out.println("Write Success " + UtilShimmer.bytesToHexStringWithSpacesFormatted(justWrite));
@@ -375,6 +389,23 @@ public class Shimmer3BLEAndroid extends ShimmerBluetooth implements Serializable
                 System.out.println("Write Fail");
             }
         });
+    }
+
+    /**
+     * Whether a write of {@code length} bytes goes in FastBle's split pieces: on a Shimmer3R, when
+     * it is longer than {@link #SHIMMER3R_MAX_WRITE}. FastBle sends each piece once the one before
+     * it is written, in order, and the firmware reads them as one stream. FastBle has one split size
+     * for every device, 20 unless an app changed it; a size above {@link #SHIMMER3R_MAX_WRITE} is
+     * brought back to it, since the module would not answer a piece of 64 bytes or more.
+     */
+    static boolean splitForShimmer3R(boolean isShimmer3R, int length) {
+        if (!isShimmer3R || length <= SHIMMER3R_MAX_WRITE) {
+            return false;
+        }
+        if (BleManager.getInstance().getSplitWriteNum() > SHIMMER3R_MAX_WRITE) {
+            BleManager.getInstance().setSplitWriteNum(SHIMMER3R_MAX_WRITE);
+        }
+        return true;
     }
 
     @Override
