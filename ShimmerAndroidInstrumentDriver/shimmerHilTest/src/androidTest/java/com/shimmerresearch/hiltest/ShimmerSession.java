@@ -21,6 +21,7 @@ import com.shimmerresearch.driver.Configuration;
 import com.shimmerresearch.driver.FormatCluster;
 import com.shimmerresearch.driver.ObjectCluster;
 import com.shimmerresearch.driver.ShimmerDevice;
+import com.shimmerresearch.driver.ShimmerObject;
 import com.shimmerresearch.driverUtilities.AssembleShimmerConfig;
 import com.shimmerresearch.driverUtilities.ShimmerVerDetails;
 
@@ -435,6 +436,44 @@ final class ShimmerSession implements AutoCloseable {
 				done ? "finished" : "timed out", configureResult != null ? configureResult : "no progress report",
 				rateOnDevice(), queuedInstructions()));
 		return done && (configureResult == null || configureResult == BluetoothProgressReportPerDevice.OperationState.SUCCESS);
+	}
+
+	/**
+	 * Writes configuration byte 232, the event channel (button mode, log triggers, TTL input), the
+	 * way the customer note tells apps to: a clone, setButtonLogMode, AssembleShimmerConfig, then
+	 * configureShimmer. Done once the queue is empty and the unit is back in CONNECTED.
+	 */
+	boolean configureButtonLogMode(int raw, long timeoutMs) throws InterruptedException {
+		ShimmerDevice original = manager.getShimmer(mac);
+		if (!(original instanceof ShimmerObject)) {
+			event("configure byte 232: the API no longer has the unit (connection lost; last state " + lastState + ")");
+			return false;
+		}
+		ShimmerObject clone = (ShimmerObject) original.deepClone();
+		clone.setButtonLogMode(raw);
+		AssembleShimmerConfig.generateSingleShimmerConfig(clone, Configuration.COMMUNICATION_TYPE.BLUETOOTH);
+		configureResult = null;
+		final int stateMessagesBefore = stateMessages;
+		if (!call(String.format(Locale.ROOT, "configure byte 232 = 0x%02X", raw), 10000, () -> manager.configureShimmer(clone))) {
+			return false;
+		}
+		boolean done = waitFor(() -> state() == BT_STATE.CONNECTED
+				&& queuedInstructions() == 0
+				&& (configureResult != null || stateMessages > stateMessagesBefore),
+				timeoutMs);
+		event(String.format(Locale.ROOT, "configure byte 232 %s (%s), %d instructions queued",
+				done ? "finished" : "timed out", configureResult != null ? configureResult : "no progress report", queuedInstructions()));
+		return done && (configureResult == null || configureResult == BluetoothProgressReportPerDevice.OperationState.SUCCESS);
+	}
+
+	/**
+	 * The byte a configuration write puts at 232 for raw on this unit: the driver corrects it for the
+	 * board first (SR48-6-0 has no press recording or TTL input), as the firmware would.
+	 */
+	int buttonLogModeWritten(int raw) {
+		ShimmerObject scratch = (ShimmerObject) requireDevice().deepClone();
+		scratch.setButtonLogMode(raw);
+		return scratch.getButtonLogModeCorrected();
 	}
 
 	void startRecording() {

@@ -31,8 +31,8 @@ Before "Release Android API": the full run on this commit, recorded on GitHub as
 #>
 param(
     [string]$Rig = (Join-Path $PSScriptRoot 'rig-android.json'),
-    [ValidateSet('streamRest', 'midStreamSet', 'reconnectLoop', 'inStream', 'connectReady', 'queueStress', 'samplingRates', 'resetUnit')]
-    [string[]]$Scenario = @('streamRest', 'midStreamSet', 'reconnectLoop', 'inStream', 'connectReady', 'queueStress', 'samplingRates'),
+    [ValidateSet('streamRest', 'midStreamSet', 'reconnectLoop', 'inStream', 'connectReady', 'queueStress', 'samplingRates', 'buttonLogMode', 'resetUnit')]
+    [string[]]$Scenario = @('streamRest', 'midStreamSet', 'reconnectLoop', 'inStream', 'connectReady', 'queueStress', 'samplingRates', 'buttonLogMode'),
     [string[]]$Unit,
     [ValidateSet('classic', 'ble')]
     [string[]]$Transport,
