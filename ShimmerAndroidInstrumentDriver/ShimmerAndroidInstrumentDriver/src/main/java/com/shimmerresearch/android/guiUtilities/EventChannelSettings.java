@@ -76,6 +76,27 @@ public final class EventChannelSettings {
 						FIRST_SHIMMER3_VERSION[0], FIRST_SHIMMER3_VERSION[1], FIRST_SHIMMER3_VERSION[2]);
 	}
 
+	/**
+	 * Why the settings can't be changed on this Shimmer now, for the app to show, or null if they
+	 * can. A configuration is written only to a Shimmer that is neither streaming nor logging to its
+	 * SD card, as Consensys does.
+	 */
+	public static String whyNotNow(ShimmerDevice device) {
+		if(device==null) {
+			return "Select a connected Shimmer first.";
+		}
+		if(!hasEventChannel(device)) {
+			return "This Shimmer's firmware has no Start/Stop and Event Markers settings. They need Shimmer3R LogAndStream v1.01.026 or later, or Shimmer3 LogAndStream v1.01.010 or later.";
+		}
+		if(device.isStreaming()) {
+			return "Stop streaming first.";
+		}
+		if(device.isSDLogging()) {
+			return "Stop SD logging first.";
+		}
+		return null;
+	}
+
 	/** Whether the board has a TTL input to record: every one but SR48-6-0 */
 	public static boolean isTtlInputSupported(ShimmerObject shimmer) {
 		return ButtonLogMode.isTtlInputSupported(shimmer.getHardwareVersion(), shimmer.getExpansionBoardDetails());

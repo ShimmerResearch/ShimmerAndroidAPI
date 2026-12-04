@@ -341,12 +341,13 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
         MenuItem item10 = menu.findItem(R.id.device_info);
         MenuItem item11 = menu.findItem(R.id.privacy_policy);
         MenuItem itemEventChannel = menu.findItem(R.id.event_channel_settings);
-        itemEventChannel.setVisible(false);
+        // Shown like the other items, before a device is selected; choosing it says why it can't
+        // open, if it can't (DEV-1675). Verisense has no such settings.
+        itemEventChannel.setVisible(true);
         if(selectedDeviceAddress != null){
             ShimmerDevice device = mService.getShimmer(selectedDeviceAddress);
-            // Only where the firmware has the event channel (DEV-1675)
-            itemEventChannel.setVisible(EventChannelSettings.hasEventChannel(device));
             if(device instanceof VerisenseDevice) {
+                itemEventChannel.setVisible(false);
                 item1.setVisible(true);
                 item2.setVisible(true);
                 item3.setVisible(true);
@@ -543,11 +544,11 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
             builder.show();
             return true;
         }else if(id == R.id.event_channel_settings){
-            if (selectedDeviceAddress==null){
-                return true;
-            }
-            ShimmerDevice shimmerDevice = mService.getShimmer(selectedDeviceAddress);
-            if (shimmerDevice instanceof ShimmerObject && EventChannelSettings.hasEventChannel(shimmerDevice)) {
+            ShimmerDevice shimmerDevice = selectedDeviceAddress == null ? null : mService.getShimmer(selectedDeviceAddress);
+            String whyNot = EventChannelSettings.whyNotNow(shimmerDevice);
+            if (whyNot != null) {
+                Toast.makeText(this, whyNot, Toast.LENGTH_LONG).show();
+            } else {
                 showEventChannelSettings((ShimmerObject) shimmerDevice);
             }
             return true;
@@ -929,6 +930,12 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
                 .setCancelable(false)
                 .setPositiveButton("OK", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface dialog, int id) {
+                        // It may have started streaming or logging, or gone, while the dialog was open
+                        String whyNot = EventChannelSettings.whyNotNow(mService.getShimmer(shimmerDevice.getMacId()));
+                        if (whyNot != null) {
+                            Toast.makeText(MainActivity.this, "Not written. " + whyNot, Toast.LENGTH_LONG).show();
+                            return;
+                        }
                         EventChannelSettings.apply(clone, startStop[0], buttonPresses[0], ttlInput[0]);
                         AssembleShimmerConfig.generateSingleShimmerConfig(clone, Configuration.COMMUNICATION_TYPE.BLUETOOTH);
                         mService.getBluetoothManager().configureShimmer(clone);

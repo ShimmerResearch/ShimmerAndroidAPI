@@ -74,6 +74,26 @@ public class AAPI_00010_EventChannelSettingsTest {
 		assertFalse(EventChannelSettings.hasEventChannel(null));
 	}
 
+	// ---------- When the dialog opens and writes ----------
+
+	@Test
+	public void whyNotNow() {
+		assertNotNull("no device selected", EventChannelSettings.whyNotNow(null));
+		assertTrue("firmware without the event channel", EventChannelSettings.whyNotNow(shimmer3r(1, 1, 25)).contains("firmware"));
+
+		TestShimmer shimmer = shimmer3r(1, 1, 26);
+		assertNull("connected and idle", EventChannelSettings.whyNotNow(shimmer));
+
+		shimmer.setIsStreaming(true);
+		assertEquals("Stop streaming first.", EventChannelSettings.whyNotNow(shimmer));
+		shimmer.setIsStreaming(false);
+
+		shimmer.setIsSDLogging(true);
+		assertEquals("Stop SD logging first.", EventChannelSettings.whyNotNow(shimmer));
+		shimmer.setIsSDLogging(false);
+		assertNull(EventChannelSettings.whyNotNow(shimmer));
+	}
+
 	/** SR48-6-0 has neither a TTL input nor button edges to record */
 	@Test
 	public void boardWithoutTtlInput() {
