@@ -124,6 +124,14 @@ since Android uses those unchanged.
    ```powershell
    adb shell dumpsys bluetooth_manager | Select-String -Context 0,6 'Bonded devices'
    ```
+   - **`accelToleranceMs2`** (optional) is how far from 9.81 m/s² that unit's accel may read at rest
+     in `streamRest`. The default is 1.0, and the script accepts up to 3. It is for a Shimmer3 with no
+     calibration of its own, or one still holding the pre-2025 default record (DEV-1521), as in the
+     Java HIL (Shimmer-Java-Android-API's `tools/hil/README.md` gives the datasheet arithmetic):
+     ```json
+     { "name": "s3-be69", "mac": "D8:47:8F:04:BE:69", "type": "Shimmer3", "transports": ["classic"], "accelToleranceMs2": 2.0 }
+     ```
+     A `-Report` run names every unit above 1.0 in the commit status.
 5. **Credentials for GitHub Packages,** where the driver comes from. Either set `gpr.usr` and
    `gpr.key` in `%USERPROFILE%\.gradle\gradle.properties`, or let the script use your `gh` login
    after granting it the packages scope once:

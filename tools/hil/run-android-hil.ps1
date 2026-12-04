@@ -45,6 +45,9 @@ param(
     [string]$Crc = '2',
     [double]$MaxLossPercent = 1.0,
     [switch]$SkipBuild,
+    # Run the test APKs already on the phone instead of installing them. For phones that ask before
+    # every install over USB (MIUI): install the two APKs once by hand, tapping Install, then use this.
+    [switch]$SkipInstall,
     [switch]$Report,
     [int]$ScenarioTimeoutSeconds = 600,
     # Pause between runs, so the unit has advertised again and the phone's Bluetooth stack has let go
@@ -75,6 +78,13 @@ $rigData = Get-Content $Rig -Raw | ConvertFrom-Json
 $units = @($rigData.units)
 if ($Unit) { $units = @($units | Where-Object { $Unit -contains $_.name }) }
 if ($units.Count -eq 0) { Fail "No units to test (rig: $Rig, -Unit: $Unit)." }
+# accelToleranceMs2: how far from 9.81 m/s^2 a unit's accel may read at rest (streamRest), default
+# 1.0. Only for a unit whose own calibration is off; README step 4 says when.
+foreach ($u in $units) {
+    if ($null -ne $u.accelToleranceMs2 -and (($u.accelToleranceMs2 -isnot [ValueType]) -or $u.accelToleranceMs2 -le 0 -or $u.accelToleranceMs2 -gt 3)) {
+        Fail "Unit $($u.name): accelToleranceMs2 must be a number above 0 and at most 3 (found '$($u.accelToleranceMs2)')."
+    }
+}
 if (-not $Serial -and $rigData.phone) { $Serial = $rigData.phone }
 
 # Each unit runs over the transports it lists ("classic" needs it paired with the phone; "ble"
@@ -245,7 +255,14 @@ if (-not $SkipBuild) {
 function Install-Apk([string]$file, [string[]]$flags) {
     ((& $adbExe @adbTarget install @flags $file 2>&1) | ForEach-Object { "$_" }) -join "`n"
 }
+if ($SkipInstall -and $Report) {
+    Fail '-Report needs the APKs built from this commit installed; drop -SkipInstall.'
+}
+if ($SkipInstall) {
+    Write-Host 'Not installing (-SkipInstall): running the test APKs already on the phone.'
+}
 foreach ($file in @($apk, $testApk)) {
+    if ($SkipInstall) { break }
     $result = Install-Apk $file @('-r', '-g')
     if ($result -match 'INSTALL_GRANT_RUNTIME_PERMISSIONS') {
         Write-Host "The phone refused to pre-grant permissions (-g); installing $(Split-Path $file -Leaf) without."
@@ -300,6 +317,9 @@ foreach ($target in $targets) {
             '-e', 'driverVersion', $DriverVersion, '-e', 'androidApi', ($apiLabel -replace ' ', '_'),
             $runner)
         $startMs = if ($CaptureBytes) { PhoneMs } else { 0 }
+        if ($null -ne $u.accelToleranceMs2) {
+            $instrumentArgs = @($instrumentArgs[0..($instrumentArgs.Count - 2)]) + @('-e', 'accelTolerance', ([double]$u.accelToleranceMs2).ToString([cultureinfo]::InvariantCulture), $instrumentArgs[-1])
+        }
         $run = Invoke-Instrument $instrumentArgs $ScenarioTimeoutSeconds
         $output = $run.Output
         $safe = "$($u.name)_$($t)_$s" -replace '[^\w.-]', '_'
@@ -436,6 +456,9 @@ if ($Report) {
     }) | Sort-Object -Unique
     $state = if ($passed.Count -eq $results.Count) { 'success' } else { 'failure' }
     $description = "$($passed.Count)/$($results.Count) passed on $phoneModel`: $($tested -join ', ')"
+    $widened = @($units | Where-Object { $null -ne $_.accelToleranceMs2 -and $_.accelToleranceMs2 -gt 1 } |
+        ForEach-Object { "$($_.name) +/-$(([double]$_.accelToleranceMs2).ToString([cultureinfo]::InvariantCulture))" })
+    if ($widened) { $description += "; accel tolerance $($widened -join ', ')" }
     if ($description.Length -gt 140) { $description = $description.Substring(0, 137) + '...' }
     $context = "android-hil (driver $DriverVersion)"
     gh api -X POST "repos/$githubRepo/statuses/$commit" -f state=$state -f context=$context -f description=$description --silent
