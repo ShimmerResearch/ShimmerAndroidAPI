@@ -49,6 +49,9 @@ param(
     # every install over USB (MIUI): install the two APKs once by hand, tapping Install, then use this.
     [switch]$SkipInstall,
     [switch]$Report,
+    # With -Report: run only what did not pass in this commit's last -Report run, and report the two
+    # together. For a run that failed on one or two scenarios, instead of repeating all of it.
+    [switch]$RerunFailed,
     [int]$ScenarioTimeoutSeconds = 600,
     # Pause between runs, so the unit has advertised again and the phone's Bluetooth stack has let go
     # of the last connection before the next one starts.
@@ -195,6 +198,40 @@ if ($Report) {
     if ($LASTEXITCODE -ne 0) { Fail "Commit $commit is not on GitHub ($githubRepo). Push it first: the release checks the commit it builds." }
 }
 
+# -RerunFailed: the passes of this commit's last -Report run stand, and only the rest runs again.
+# Same commit, driver, phone, units, transports and scenarios, or it is not the same test.
+$carry = @{}
+$previousRun = $null
+$previous = $null
+if ($RerunFailed) {
+    if (-not $Report) { Fail '-RerunFailed completes a -Report run; use it with -Report.' }
+    foreach ($dir in @(Get-ChildItem (Join-Path $PSScriptRoot 'out') -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending)) {
+        $file = Join-Path $dir.FullName 'summary.json'
+        if (-not (Test-Path $file)) { continue }
+        $candidate = Get-Content $file -Raw | ConvertFrom-Json
+        if ($candidate.report -and $candidate.commit -eq $commit -and $candidate.driverVersion -eq $DriverVersion) {
+            $previous = $candidate
+            $previousRun = $dir.Name
+            break
+        }
+    }
+    if (-not $previous) { Fail "-RerunFailed found no -Report run of commit $($commit.Substring(0, 8)) with driver $DriverVersion under tools\hil\out. Run -Report alone first." }
+    $phoneNow = "$phoneModel (Android $phoneAndroid)"
+    if ($previous.phone -ne $phoneNow) { Fail "-RerunFailed: run $previousRun was on $($previous.phone), this phone is $phoneNow." }
+    $expected = @(foreach ($target in $targets) { foreach ($s in $Scenario) { "$($target.Unit.name)|$($target.Transport)|$s" } }) | Sort-Object
+    $had = @($previous.results | ForEach-Object { "$($_.Unit)|$($_.Transport)|$($_.Scenario)" }) | Sort-Object
+    if (($expected -join ',') -ne ($had -join ',')) { Fail "-RerunFailed: run $previousRun did not cover the same units, transports and scenarios as the rig does now." }
+    foreach ($r in @($previous.results | Where-Object { $_.Result -eq 'PASS' })) {
+        $from = if ($r.PassedIn) { $r.PassedIn } else { $previousRun }
+        $carry["$($r.Unit)|$($r.Transport)|$($r.Scenario)"] = [pscustomobject]@{
+            Unit = $r.Unit; Transport = $r.Transport; Scenario = $r.Scenario; Result = 'PASS'; Detail = $r.Detail
+            Known = [bool]$r.Known; Retries = [int]$r.Retries; Carried = $true; Rerun = [bool]$r.Rerun; PassedIn = $from
+        }
+    }
+    if ($carry.Count -eq $expected.Count) { Fail "-RerunFailed: everything passed in run $previousRun; there is nothing to run again." }
+    Write-Host "Rerunning what did not pass in run $previousRun ($($expected.Count - $carry.Count) of $($expected.Count)); its $($carry.Count) passes stand."
+}
+
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $outDir = Join-Path $PSScriptRoot "out\$stamp"
 New-Item -ItemType Directory -Force $outDir | Out-Null
@@ -318,10 +355,13 @@ foreach ($target in $targets) {
     # A set whose first scenario could not connect is not run further: the rest would each wait out
     # the same connect. They are reported as not run, which is not a pass.
     $unreachableIn = $null
+    $ranInSet = 0
     foreach ($s in $Scenario) {
+        $key = "$($u.name)|$t|$s"
+        if ($carry.ContainsKey($key)) { $results += $carry[$key]; continue }
         if ($unreachableIn) {
             Write-Host "Skipping $($u.name) $t $s`: the unit did not connect in $unreachableIn." -ForegroundColor Yellow
-            $results += [pscustomobject]@{ Unit = $u.name; Transport = $t; Scenario = $s; Result = 'SKIP'; Detail = "not run: the unit did not connect in $unreachableIn"; Known = $false; Retries = 0 }
+            $results += [pscustomobject]@{ Unit = $u.name; Transport = $t; Scenario = $s; Result = 'SKIP'; Detail = "not run: the unit did not connect in $unreachableIn"; Known = $false; Retries = 0; Carried = $false; Rerun = [bool]$RerunFailed; PassedIn = '' }
             continue
         }
         if ($runs++ -gt 0) { Start-Sleep -Seconds $SettleSeconds }
@@ -366,8 +406,8 @@ foreach ($target in $targets) {
         elseif ($m.Success) { $detail = $m.Groups[1].Value }
         elseif ($verdict -eq 'ERROR') { $detail = ($output -split "`n" | Select-Object -Last 3) -join ' ' }
         Write-Host " $verdict" -ForegroundColor $(if ($verdict -eq 'PASS') { 'Green' } elseif ($verdict -eq 'SKIP') { 'Yellow' } else { 'Red' })
-        $results += [pscustomobject]@{ Unit = $u.name; Transport = $t; Scenario = $s; Result = $verdict; Detail = $detail; Known = $false; Retries = 0 }
-        if ($s -eq $Scenario[0] -and $verdict -eq 'FAIL' -and $detail -match 'did not connect') { $unreachableIn = $s }
+        $results += [pscustomobject]@{ Unit = $u.name; Transport = $t; Scenario = $s; Result = $verdict; Detail = $detail; Known = $false; Retries = 0; Carried = $false; Rerun = [bool]$RerunFailed; PassedIn = $(if ($verdict -eq 'PASS') { $stamp } else { '' }) }
+        if (++$ranInSet -eq 1 -and $verdict -eq 'FAIL' -and $detail -match 'did not connect') { $unreachableIn = $s }
     }
 }
 
@@ -381,12 +421,13 @@ $macByUnit = @{}
 foreach ($u in $units) { $macByUnit[$u.name] = $u.mac }
 $seenByPrefix = @{}
 foreach ($r in $results) {
-    if ($r.Result -ne 'PASS' -and $r.Result -ne 'FAIL') { continue }
+    if ($r.Carried -or ($r.Result -ne 'PASS' -and $r.Result -ne 'FAIL')) { continue }
     $prefix = ($r.Scenario -creplace '([A-Z])', '_$1').ToLower() + "_$($r.Transport)_$($macByUnit[$r.Unit] -replace ':', '')_"
     $found = @(Get-ChildItem $reportDir -Filter "$prefix*.json" -ErrorAction SilentlyContinue | Sort-Object Name)
     if ($found.Count -eq 0) {
         $why = if ($pullFailed) { "adb pull failed: $($pullOutput.Trim())" } else { 'the phone had no report for it' }
         $r.Result = 'ERROR'
+        $r.PassedIn = ''
         $r.Detail = (("no report collected ($why). " + $r.Detail).Trim())
         continue
     }
@@ -467,8 +508,16 @@ if ($CaptureBytes) {
     }
 }
 
+# Firmware per unit, from the reports the tests wrote; a unit that did not run again keeps the last run's.
+$firmware = @{}
+if ($previous -and $previous.firmware) { $previous.firmware.PSObject.Properties | ForEach-Object { $firmware[$_.Name] = $_.Value } }
+Get-ChildItem $reportDir -Filter '*.json' -ErrorAction SilentlyContinue | ForEach-Object {
+    $r = Get-Content $_.FullName -Raw | ConvertFrom-Json
+    if ($r.firmware -and $r.args.unit) { $firmware[$r.args.unit] = "$($r.hardware) $($r.firmware)" }
+}
 $summary = [pscustomobject]@{
     phone = "$phoneModel (Android $phoneAndroid)"; androidApi = $apiLabel; driverVersion = $DriverVersion
+    commit = $commit; report = [bool]$Report; rerunOf = $previousRun; firmware = [pscustomobject]$firmware
     rate = $Rate; seconds = $Seconds; crc = $Crc; settleSeconds = $SettleSeconds; captureBytes = [bool]$CaptureBytes
     results = $results
 }
@@ -480,18 +529,13 @@ if ($CaptureBytes) {
 $summary | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $outDir 'summary.json')
 
 Write-Host ''
-$results | Select-Object Unit, Transport, Scenario, Result, Detail | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Host
+$results | Select-Object Unit, Transport, Scenario, Result, @{ n = 'Run'; e = { $_.PassedIn } }, Detail | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Host
 # A skipped scenario did not run, so it is not a pass: the exit code and the gate's status agree on that.
 $failed = @($results | Where-Object { $_.Result -ne 'PASS' })
 $passed = @($results | Where-Object { $_.Result -eq 'PASS' })
 
 if ($Report) {
-    # Firmware per unit, from the reports the tests wrote, with the transports each ran over.
-    $firmware = @{}
-    Get-ChildItem $reportDir -Filter '*.json' -ErrorAction SilentlyContinue | ForEach-Object {
-        $r = Get-Content $_.FullName -Raw | ConvertFrom-Json
-        if ($r.firmware -and $r.args.unit) { $firmware[$r.args.unit] = "$($r.hardware) $($r.firmware)" }
-    }
+    # Each unit's firmware, with the transports it ran over.
     $tested = @($units | ForEach-Object {
         $name = $_.name
         $over = (@($targets | Where-Object { $_.Unit.name -eq $name } | ForEach-Object { $_.Transport }) -join '+')
@@ -504,6 +548,8 @@ if ($Report) {
     $notes = @()
     if ($withKnown -gt 0) { $notes += "$withKnown with known loss" }
     if ($retries -gt 0) { $notes += "$retries BLE connect retr$(if ($retries -eq 1) { 'y' } else { 'ies' })" }
+    $rerun = @($passed | Where-Object { $_.Rerun }).Count
+    if ($rerun -gt 0) { $notes += "$rerun on a rerun" }
     $knownNote = if ($notes) { " ($($notes -join ', '))" } else { '' }
     $description = "$($passed.Count)/$($results.Count) passed$knownNote on $phoneModel`: $($tested -join ', ')"
     $widened = @($units | Where-Object { $null -ne $_.accelToleranceMs2 -and $_.accelToleranceMs2 -gt 1 } |

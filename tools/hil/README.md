@@ -38,6 +38,17 @@ It exits 0 when everything passed, 1 when anything failed, errored, timed out or
    - the default rate, duration, link CRC and loss limit, and a fresh build (no `-SkipBuild`);
    - this checkout's library source;
    - a clean working tree, pushed.
+   **If a few scenarios fail,** run only those again, without repeating the rest:
+   ```powershell
+   .	ools\hilun-android-hil.ps1 -Report -RerunFailed
+   ```
+   It finds this commit's last `-Report` run under `tools\hil\out`, keeps its passes, runs
+   everything that did not pass, and posts the two together as the commit status. The table's Run
+   column says which run each pass came from, and the status counts the passes that needed it
+   ("on a rerun"). It can be repeated. It refuses if the commit, the driver, the phone, or the
+   rig's units, transports and scenarios differ from that run, so a pass is never carried over to
+   other code or other hardware. Look at why a scenario failed before running it again: a rerun is
+   for a failure with a cause outside the library, not a way to try until it passes.
 3. Run **Release Android API** with the same driver (blank picks the newest, as the script does).
    It looks up that status for the commit it's releasing and the driver it builds against, and
    stops before building anything unless it passed. The release notes then say what was tested.
