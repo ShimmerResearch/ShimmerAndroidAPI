@@ -76,6 +76,16 @@ final class ShimmerSession implements AutoCloseable {
 	private volatile BT_STATE readyMessageState;
 	private volatile int queuedAtReadyState = -1;
 
+	/**
+	 * How many more times a BLE connect that the API reports as failed is tried. Android ends a BLE
+	 * connect now and then with a general error (GATT status 133) whatever the peripheral, and apps
+	 * try again; the API itself reports Connection Failed and leaves that to the app. Classic is not
+	 * retried.
+	 */
+	static final int BLE_CONNECT_RETRIES = 2;
+	/** Every BLE connect this session tried again, for the report. */
+	private final List<String> connectRetries = new ArrayList<>();
+
 	ShimmerSession(Context context, String mac, String transport, String deviceType) throws Exception {
 		this.mac = mac;
 		this.transport = transport;
@@ -294,6 +304,24 @@ final class ShimmerSession implements AutoCloseable {
 	 * is logging to its SD card. It records when the unit was first reported ready (readyEarlyMs()).
 	 */
 	boolean connect(long timeoutMs, final BT_STATE... readyStates) throws InterruptedException {
+		boolean ready = connectOnce(timeoutMs, readyStates);
+		for (int retry = 1; !ready && retry <= BLE_CONNECT_RETRIES && "ble".equals(transport)
+				&& state() == BT_STATE.CONNECTION_FAILED; retry++) {
+			String note = String.format(Locale.ROOT, "%.3f s: BLE connect failed, retry %d of %d", nowMs() / 1000.0, retry, BLE_CONNECT_RETRIES);
+			connectRetries.add(note);
+			event(note);
+			Thread.sleep(2000);
+			ready = connectOnce(timeoutMs, readyStates);
+		}
+		return ready;
+	}
+
+	/** The BLE connects this session tried again (BLE_CONNECT_RETRIES). */
+	List<String> connectRetries() {
+		return connectRetries;
+	}
+
+	private boolean connectOnce(long timeoutMs, final BT_STATE... readyStates) throws InterruptedException {
 		final java.util.List<BT_STATE> accepted = java.util.Arrays.asList(readyStates);
 		readyMessageAtMs = Double.NaN;
 		readyStateAtMs = Double.NaN;
@@ -305,7 +333,18 @@ final class ShimmerSession implements AutoCloseable {
 				ble ? ShimmerBluetoothManagerAndroid.BT_TYPE.BLE : ShimmerBluetoothManagerAndroid.BT_TYPE.BT_CLASSIC))) {
 			return false;
 		}
+		// Over BLE a connect the API gives up on shows as CONNECTION_FAILED; stop waiting then. The
+		// state can still read CONNECTION_FAILED from the attempt before, so it must change first.
+		final boolean[] moved = {false};
+		final boolean[] failed = {false};
 		boolean ready = waitFor(() -> {
+			BT_STATE s = state();
+			if (s != BT_STATE.CONNECTION_FAILED) {
+				moved[0] = true;
+			} else if (ble && moved[0]) {
+				failed[0] = true;
+				return true;
+			}
 			ShimmerBluetooth d = device();
 			if (d != null && isReady(d.getBluetoothRadioState()) && Double.isNaN(readyStateAtMs)) {
 				readyStateAtMs = nowMs();
@@ -313,8 +352,10 @@ final class ShimmerSession implements AutoCloseable {
 				event("state first shows " + d.getBluetoothRadioState() + " with " + queuedAtReadyState + " instructions queued");
 			}
 			return d != null && d.isInitialised() && accepted.contains(d.getBluetoothRadioState());
-		}, timeoutMs);
-		if (!ready) {
+		}, timeoutMs) && !failed[0];
+		if (failed[0]) {
+			event("connect over ble failed (state " + state() + ")");
+		} else if (!ready) {
 			// The connect call returned, so nothing else dumps the threads: a stalled connect sequence
 			// (such as the DEV-1198 lock-order deadlock) shows here
 			event("connect did not finish within " + timeoutMs + " ms (state " + state() + "); thread dump follows");

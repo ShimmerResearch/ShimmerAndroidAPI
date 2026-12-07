@@ -114,6 +114,9 @@ public class HilScenariosTest {
 			}
 		} finally {
 			if (report != null) {
+				if (session != null) {
+					report.put("connectRetries", new org.json.JSONArray(session.connectRetries()));
+				}
 				report.write(session != null ? session.events() : new ArrayList<String>());
 			}
 		}
