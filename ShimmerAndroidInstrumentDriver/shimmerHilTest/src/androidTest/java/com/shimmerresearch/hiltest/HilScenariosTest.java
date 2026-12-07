@@ -15,6 +15,7 @@ import androidx.test.rule.GrantPermissionRule;
 import com.shimmerresearch.bluetooth.ShimmerBluetooth;
 import com.shimmerresearch.bluetooth.ShimmerBluetooth.BT_CRC_MODE;
 import com.shimmerresearch.bluetooth.ShimmerBluetooth.BT_STATE;
+import com.shimmerresearch.driver.shimmer2r3.ButtonLogMode;
 
 import org.junit.After;
 import org.junit.Assert;
@@ -857,6 +858,81 @@ public class HilScenariosTest {
 			}
 		}
 		finish();
+	}
+
+	/** buttonLogMode's settings: the two the customer note gives (DEV-1675) */
+	private static final int[][] BUTTON_LOG_MODES = {
+			// the button does nothing; only a host command starts logging (0x01)
+			{ButtonLogMode.BUTTON_MODE_DISABLED, ButtonLogMode.LOG_TRIGGERS_HOST},
+			// a double press starts and stops logging, every press recorded (0x04)
+			{ButtonLogMode.BUTTON_MODE_DOUBLE_PRESS_RECORDED, ButtonLogMode.LOG_TRIGGERS_HOST},
+	};
+
+	/**
+	 * Configuration byte 232, the event channel (DEV-1675). Writes each setting in BUTTON_LOG_MODES
+	 * the way the customer note says, then disconnects and connects again, so the byte checked is the
+	 * one the unit reads back from its own memory at connect; then writes the unit's own byte back and
+	 * checks that the same way. Firmware without the event channel (the connect's probe refused)
+	 * ignores the byte, so there is nothing to check: the report says so and the scenario passes. What
+	 * the button then does on the unit is checked by hand. No SD card is needed.
+	 */
+	@Test
+	public void buttonLogMode() throws Exception {
+		begin("button_log_mode");
+		boolean connected = session.connect(30000);
+		report.check(connected, "did not connect and initialise within 30 s (state " + session.state() + ")");
+		ShimmerBluetooth d = connected ? session.device() : null;
+		if (d != null) {
+			report.put("hardware", d.getHardwareVersionParsed());
+			report.put("firmware", d.getFirmwareVersionParsed());
+			Boolean supported = d.isEventChannelSupported();
+			report.put("eventChannel", String.valueOf(supported));
+			if (!Boolean.TRUE.equals(supported)) {
+				session.event("the firmware has no event channel (probe answered " + supported + "), so it ignores byte 232: nothing to check");
+			} else {
+				int own = d.getButtonLogMode();
+				report.put("ownByte232", String.format(Locale.ROOT, "0x%02X", own));
+				boolean ok = true;
+				for (int[] m : BUTTON_LOG_MODES) {
+					if (!ok || session.hung != null) {
+						break;
+					}
+					int raw = ButtonLogMode.encode(m[0], m[1], false);
+					ok = writeByte232AndReadBack(raw, session.buttonLogModeWritten(raw));
+				}
+				if (session.hung == null && session.device() != null) {
+					// A byte never set (0xFF) goes back as the 0 the firmware reads it as
+					writeByte232AndReadBack(own, session.buttonLogModeWritten(own));
+				} else {
+					report.check(false, String.format(Locale.ROOT, "the unit's own byte 232 (0x%02X) could not be written back", own));
+				}
+			}
+			report.check(session.disconnect(10000), "did not disconnect within 10 s");
+		}
+		finish();
+	}
+
+	/** Writes raw at byte 232, reconnects, and checks the unit read expected back from its own memory */
+	private boolean writeByte232AndReadBack(int raw, int expected) throws InterruptedException {
+		String what = String.format(Locale.ROOT, "byte 232 = 0x%02X", raw);
+		boolean configured = session.configureButtonLogMode(raw, 20000);
+		report.check(configured, what + ": the configuration did not complete within 20 s (state " + session.state() + ")");
+		if (!configured) {
+			return false;
+		}
+		report.check(session.disconnect(10000), what + ": did not disconnect within 10 s");
+		Thread.sleep(2000);
+		boolean reconnected = session.connect(30000);
+		report.check(reconnected, what + ": did not connect again within 30 s (state " + session.state() + ")");
+		ShimmerBluetooth d = reconnected ? session.device() : null;
+		if (d == null) {
+			return false;
+		}
+		int read = d.getButtonLogMode();
+		session.event(String.format(Locale.ROOT, "%s: read back 0x%02X (button mode %d, log triggers %d, TTL %b)",
+				what, read, d.getButtonMode(), d.getLogTriggers(), d.isTtlInputEnabled()));
+		report.check(read == expected, String.format(Locale.ROOT, "%s: the unit read back 0x%02X after reconnecting, expected 0x%02X", what, read, expected));
+		return read == expected;
 	}
 
 	/** Connect, stream briefly and disconnect, repeatedly: the reconnect path apps hit every day. */

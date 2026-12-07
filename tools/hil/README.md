@@ -59,6 +59,7 @@ To find regressions before release day, schedule step 2 nightly with Windows Tas
 | `connectReady` | Connects to the unit idle, starts SD logging, disconnects and connects again while it logs, then stops logging. | The unit is reported ready (a CONNECTED or SDLOGGING state message, or that state in the API) more than 250 ms before `NOTIFICATION_SHIMMER_FULLY_INITIALIZED`, which marks the end of the connect sequence (DEV-1275); or the connect doesn't end in CONNECTED, or SDLOGGING while logging. Needs an SD card in the unit, off the dock and USB. |
 | `queueStress` | Connected and idle, with the API's timers on as in an app: four threads queue battery and status reads in tight loops for 60 s, keeping the queue under 8. Each queued read takes the device's lock and then the queue's while the IO thread fetches the next instruction, the window DEV-1266's lock-order deadlock needs. Idle, because while streaming Android writes these reads straight out, unqueued. | A read doesn't return within 10 s, or no read returns for 10 s (the report then holds every thread's stack); a read throws; or the queue doesn't drain within 15 s after the reads stop. No SD card needed. On driver 0.11.7_beta, which has the deadlock, this is the scenario to reproduce it. |
 | `samplingRates` | Writes 51.2, 256 and 512 Hz in turn, the way the examples configure, and streams 5 s at each; then writes the unit's own rate back. Every configure but the first comes straight after a `stopStreaming()`, as an app that changes the rate does: up to driver 0.11.10_beta the stop's reply then retired the configuration's first chunk, the one holding the sampling rate (DEV-1306). | A configuration doesn't complete within 20 s, or the rate read back from the unit isn't the one written; or a stream fails `streamRest`'s loss, timestamp, rate and silence checks, or logs a parser error. No SD card needed. |
+| `buttonLogMode` | Configuration byte 232, the event channel (DEV-1675). Writes 0x01 (the button does nothing; only a host command starts logging) and then 0x04 (a double press starts and stops logging, every press recorded), each the way apps are told to: a clone, `setButtonLogMode`, `AssembleShimmerConfig`, `configureShimmer`. After each it disconnects and connects again, so the byte checked is the one the unit reads from its own memory. Then it writes the unit's own byte back. | A configuration doesn't complete within 20 s, the unit doesn't reconnect, or the byte read back isn't the one written (corrected for the board, as the driver and firmware do). On firmware without the event channel (the connect's probe refused) there is nothing to check: the report's `eventChannel` says so and it passes. What the button then does is checked by hand. No SD card needed. |
 
 `-Scenario resetUnit` is not a check and is not part of a default run: it connects, stops SD logging if a run left the unit logging, and disconnects.
 
@@ -123,14 +124,22 @@ since Android uses those unchanged.
    ```powershell
    adb shell dumpsys bluetooth_manager | Select-String -Context 0,6 'Bonded devices'
    ```
-   **A unit whose packet loss over Classic is a known issue** can say so with
-   `"knownClassicLoss": "DEV-1379"` (the Jira key). Loss above the limit is then reported under
-   that issue, in the result's Detail and in the report's `knownIssues`, and does not fail the
-   run. It applies to that unit over Classic only; over BLE the unit is still held to the limit,
-   and every other check still applies. It is for a Shimmer3 with the RN4678 radio, which loses
-   packets over Classic on some phones whatever the host software (DEV-1379). The commit status
-   counts these passes ("with known loss"). Don't set it on a unit to get past a loss that has
-   no ticket.
+   - **`accelToleranceMs2`** (optional) is how far from 9.81 m/s² that unit's accel may read at rest
+     in `streamRest`. The default is 1.0, and the script accepts up to 3. It is for a Shimmer3 with no
+     calibration of its own, or one still holding the pre-2025 default record (DEV-1521), as in the
+     Java HIL (Shimmer-Java-Android-API's `tools/hil/README.md` gives the datasheet arithmetic):
+     ```json
+     { "name": "s3-be69", "mac": "D8:47:8F:04:BE:69", "type": "Shimmer3", "transports": ["classic"], "accelToleranceMs2": 2.0 }
+     ```
+     A `-Report` run names every unit above 1.0 in the commit status.
+   - **`knownClassicLoss`** (optional) names the Jira issue that unit's packet loss over Classic
+     belongs to, as `"knownClassicLoss": "DEV-1379"`. Loss above the limit is then reported under
+     that issue, in the result's Detail and in the report's `knownIssues`, and does not fail the
+     run. It applies to that unit over Classic only; over BLE the unit is still held to the limit,
+     and every other check still applies. It is for a Shimmer3 with the RN4678 radio, which loses
+     packets over Classic on some phones whatever the host software (DEV-1379). The commit status
+     counts these passes ("with known loss"). Don't set it on a unit to get past a loss that has
+     no ticket.
 5. **Credentials for GitHub Packages,** where the driver comes from. Either set `gpr.usr` and
    `gpr.key` in `%USERPROFILE%\.gradle\gradle.properties`, or let the script use your `gh` login
    after granting it the packages scope once:
