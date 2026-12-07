@@ -123,6 +123,14 @@ since Android uses those unchanged.
    ```powershell
    adb shell dumpsys bluetooth_manager | Select-String -Context 0,6 'Bonded devices'
    ```
+   **A unit whose packet loss over Classic is a known issue** can say so with
+   `"knownClassicLoss": "DEV-1379"` (the Jira key). Loss above the limit is then reported under
+   that issue, in the result's Detail and in the report's `knownIssues`, and does not fail the
+   run. It applies to that unit over Classic only; over BLE the unit is still held to the limit,
+   and every other check still applies. It is for a Shimmer3 with the RN4678 radio, which loses
+   packets over Classic on some phones whatever the host software (DEV-1379). The commit status
+   counts these passes ("with known loss"). Don't set it on a unit to get past a loss that has
+   no ticket.
 5. **Credentials for GitHub Packages,** where the driver comes from. Either set `gpr.usr` and
    `gpr.key` in `%USERPROFILE%\.gradle\gradle.properties`, or let the script use your `gh` login
    after granting it the packages scope once:
