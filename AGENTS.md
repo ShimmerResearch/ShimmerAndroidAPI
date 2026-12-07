@@ -23,6 +23,15 @@ the parser below, what lives here is Android-specific: radio/transport drivers
 `readBattery()` and `readStatusLogAndStream()` are overridden too: while streaming they write the
 command straight to the socket instead of queueing it.
 
+**While streaming, `Shimmer` writes to the unit every 2 s (DEV-1695).** Android puts a Classic link
+into sniff mode once the phone has written nothing for 5 s, and incoming data does not count. An
+RN4678 then holds the unit's data for up to about 0.9 s, and samples are lost. The keep-alive is
+`DUMMY_COMMAND` (0xB5) where the firmware swallows it silently: Shimmer3 LogAndStream v1.00.013 and
+later, Shimmer3R v1.00.046 and later. Earlier LogAndStream firmware ACKs 0xB5, so it gets
+`GET_STATUS_COMMAND` instead, the way `readStatusLogAndStream()` sends it. `isNowStreaming()` starts
+it; the stream stopping, `stop()` and a lost connection stop it. `setStreamingKeepAlivePeriodMs()`
+changes the period, or turns it off with 0.
+
 So a driver fix to parsing, CRC or ACK handling **never reaches `Shimmer`, even after a republish
 and pin bump** (below). Check every such fix against `Shimmer.java` and expect to port it by hand:
 DEV-1147's driver fix (ShimmerResearch/Shimmer-Java-Android-API#319) had to be ported as DEV-1148
