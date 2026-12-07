@@ -46,7 +46,7 @@ import com.shimmerresearch.driverUtilities.UtilShimmer;
  * bytes arriving in reads of every size, from one byte to all of them at once.
  * No hardware: the parser reads from an in-memory byte queue.
  */
-public class AAPI_00009_StreamingLogStartRefusedTest {
+public class AAPI_00012_StreamingLogStartRefusedTest {
 
 	/** Bytes after the DATA_PACKET byte: a 3-byte timestamp and three 2-byte channels */
 	private static final int PACKET_SIZE = 9;
