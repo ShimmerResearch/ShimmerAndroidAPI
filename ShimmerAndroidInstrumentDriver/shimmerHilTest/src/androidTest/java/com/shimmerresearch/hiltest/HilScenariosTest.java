@@ -366,10 +366,22 @@ public class HilScenariosTest {
 	}
 
 	/** Reads sent after each SD logging stop in inStream, alternately battery and status */
-	private static final int READS_PER_BURST = 10;
+	private static final int READS_PER_ROUND = 4;
 
-	/** Between those reads: the unit pauses for about 100 ms, so two or three land in the pause */
-	private static final int READ_INTERVAL_MS = 40;
+	/**
+	 * From the stopSDLogging() call to the first read. The API sends the queued stop about 65 ms after
+	 * the call, and the unit then pauses its data packets for about 100 ms while it closes its file, so
+	 * this read reaches the unit after the stop and inside the pause. The firmware holds one command at
+	 * a time: a read that reaches it within about 15 ms before the stop is replaced by the stop and
+	 * never answered (DEV-1686).
+	 */
+	private static final int FIRST_READ_AFTER_STOP_MS = 100;
+
+	/**
+	 * Between the reads, so that each is answered before the next goes out, as with an app's own reads
+	 * (the API's timers read the status every 5 s and the battery every 60 s)
+	 */
+	private static final int READ_INTERVAL_MS = 200;
 
 	/** What the driver logs when a command gets no reply in time: "Command:	[0x95] GET_VBATT_COMMAND timeout" */
 	private static final String[] COMMAND_TIMEOUTS = {"_COMMAND timeout", "UNKNOWN timeout"};
@@ -378,8 +390,9 @@ public class HilScenariosTest {
 	 * In-stream replies while the unit pauses its data packets (DEV-1291). After STOP_LOGGING_ONLY the
 	 * unit sends no data packets for about 100 ms while it closes its SD file, and answers a command
 	 * sent then at once, with no data packet before the reply. Android's Classic parser threw such a
-	 * reply away. Each round starts SD logging, then stops it and reads the battery and the status
-	 * every 40 ms for 400 ms: Android writes those reads straight out, so some land in the pause. Then
+	 * reply away. Each round starts SD logging, then stops it and reads the battery and the status four
+	 * times, 200 ms apart: Android writes those reads straight out, and the first is timed to land in
+	 * the pause, after the stop command (see FIRST_READ_AFTER_STOP_MS). Then
 	 * each restart stops logging and starts it again back to back, so the queued START_LOGGING_ONLY goes
 	 * out in the pause and its bare ACK comes first. Every battery read must be answered, logging must
 	 * restart, and nothing may log a parser error or a command timeout. Needs an SD card in the unit,
@@ -414,9 +427,11 @@ public class HilScenariosTest {
 				Thread.sleep(1000);
 				sdMoments.add(session.nowMs());
 				report.check(session.stopSdLogging(), what + ": stopSDLogging did not complete (see the events)");
-				for (int k = 0; k < READS_PER_BURST && session.hung == null; k++) {
+				Thread.sleep(FIRST_READ_AFTER_STOP_MS);
+				// The read that lands in the pause is a battery read in one round and a status read in the next
+				for (int k = 0; k < READS_PER_ROUND && session.hung == null; k++) {
 					readMoments.add(session.nowMs());
-					if (k % 2 == 0) {
+					if ((i + k) % 2 == 1) {
 						batteryReads += session.readBattery() ? 1 : 0;
 					} else {
 						statusReads += session.readStatus() ? 1 : 0;
