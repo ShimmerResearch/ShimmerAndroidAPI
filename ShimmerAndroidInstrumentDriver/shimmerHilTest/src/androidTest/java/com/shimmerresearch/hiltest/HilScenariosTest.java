@@ -46,6 +46,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *   cycles          mid_stream_set / reconnect_loop / in_stream repetitions, default 3 / 5 / 3
  *   crc             link CRC to ask for: off, 1 or 2 (default 2; the driver may settle on less)
  *   maxLossPercent  default 1.0
+ *   knownClassicLoss  a Jira key: over Classic, loss above the limit is reported under it, not failed
  *   queueStressSeconds  how long queue_stress queues reads, default 60
  *   accelTolerance  m/s^2 either side of 9.81 at rest, default 1.0
  * </pre>
@@ -72,6 +73,8 @@ public class HilScenariosTest {
 	private Context context;
 	private ShimmerSession session;
 	private HilReport report;
+	/** The Jira key a loss above the limit is reported under instead of failing, or empty */
+	private String knownLossIssue = "";
 
 	private String arg(String key, String fallback) {
 		String v = args.getString(key);
@@ -98,6 +101,8 @@ public class HilScenariosTest {
 		String transport = arg("transport", "classic");
 		assumeTrue("transport must be classic or ble, not " + transport, "classic".equals(transport) || "ble".equals(transport));
 		report = new HilReport(context, scenario, transport, mac, args);
+		// Only over Classic: the same unit over BLE is held to the limit.
+		knownLossIssue = "classic".equals(transport) ? arg("knownClassicLoss", "") : "";
 		session = new ShimmerSession(context, mac, transport, arg("type", "Shimmer3"));
 	}
 
@@ -151,10 +156,25 @@ public class HilScenariosTest {
 		return configured;
 	}
 
+	/**
+	 * Fails a loss above the limit, unless the rig names a known issue for this unit's loss over
+	 * Classic. Then the loss is recorded in the report under that issue and the run goes on.
+	 */
+	private void checkLoss(double lossPercent, double maxLossPercent, String message) {
+		if (lossPercent <= maxLossPercent) {
+			return;
+		}
+		if (knownLossIssue.isEmpty()) {
+			report.check(false, message);
+		} else {
+			report.known(knownLossIssue, message);
+		}
+	}
+
 	private void checkStream(StreamAnalysis a, List<StreamAnalysis.Sample> samples, double stoppedAtMs,
 			double maxLossPercent, double deviceRateHz, String what) {
 		report.check(a.received > 0, what + ": no packets received");
-		report.check(a.lossPercent() <= maxLossPercent, String.format(Locale.ROOT,
+		checkLoss(a.lossPercent(), maxLossPercent, String.format(Locale.ROOT,
 				"%s: %.3f%% packets lost (%d of %d), limit %.2f%%", what, a.lossPercent(), a.missing,
 				a.received + a.missing, maxLossPercent));
 		report.check(a.nonIncreasing == 0, what + ": " + a.nonIncreasing + " timestamps did not increase");
@@ -330,7 +350,7 @@ public class HilScenariosTest {
 			int elsewhere = a.missing - nearSd;
 			double elsewherePercent = 100.0 * elsewhere / Math.max(1, a.received + a.missing);
 			report.put("missingElsewhere", elsewhere);
-			report.check(elsewherePercent <= maxLoss, String.format(Locale.ROOT,
+			checkLoss(elsewherePercent, maxLoss, String.format(Locale.ROOT,
 					"stream: %.3f%% packets lost away from SD logging start/stop (%d), limit %.2f%%",
 					elsewherePercent, elsewhere, maxLoss));
 			report.check(a.received > 0, "stream: no packets received");
@@ -465,7 +485,7 @@ public class HilScenariosTest {
 			int elsewhere = a.missing - attributed[0] - attributed[1];
 			double elsewherePercent = 100.0 * elsewhere / Math.max(1, a.received + a.missing);
 			report.put("missingElsewhere", elsewhere);
-			report.check(elsewherePercent <= maxLoss, String.format(Locale.ROOT,
+			checkLoss(elsewherePercent, maxLoss, String.format(Locale.ROOT,
 					"stream: %.3f%% packets lost away from SD logging start/stop and the reads (%d), limit %.2f%%",
 					elsewherePercent, elsewhere, maxLoss));
 			report.check(a.received > 0, "stream: no packets received");
