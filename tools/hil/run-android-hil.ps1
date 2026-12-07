@@ -89,6 +89,13 @@ $targets = @(foreach ($u in $units) {
     }
 })
 if ($targets.Count -eq 0) { Fail "Nothing to run: no unit lists the transport(s) $($Transport -join ', ')." }
+# knownClassicLoss: the Jira issue a unit's packet loss over Classic belongs to. Loss above the limit
+# is then reported under it and does not fail the run. Over BLE the unit is still held to the limit.
+foreach ($u in $units) {
+    if ($null -ne $u.knownClassicLoss -and "$($u.knownClassicLoss)" -cnotmatch '^[A-Z][A-Z0-9]+-\d+$') {
+        Fail "Unit $($u.name): knownClassicLoss must be a Jira key such as DEV-1379 (found '$($u.knownClassicLoss)')."
+    }
+}
 
 # --- adb ---------------------------------------------------------------------------------------
 $sdk = $env:ANDROID_HOME
@@ -299,6 +306,9 @@ foreach ($target in $targets) {
             '-e', 'crc', $Crc, '-e', 'maxLossPercent', $MaxLossPercent,
             '-e', 'driverVersion', $DriverVersion, '-e', 'androidApi', ($apiLabel -replace ' ', '_'),
             $runner)
+        if ($t -eq 'classic' -and $u.knownClassicLoss) {
+            $instrumentArgs = @($instrumentArgs[0..($instrumentArgs.Count - 2)]) + @('-e', 'knownClassicLoss', "$($u.knownClassicLoss)", $instrumentArgs[-1])
+        }
         $startMs = if ($CaptureBytes) { PhoneMs } else { 0 }
         $run = Invoke-Instrument $instrumentArgs $ScenarioTimeoutSeconds
         $output = $run.Output
@@ -324,7 +334,7 @@ foreach ($target in $targets) {
         elseif ($m.Success) { $detail = $m.Groups[1].Value }
         elseif ($verdict -eq 'ERROR') { $detail = ($output -split "`n" | Select-Object -Last 3) -join ' ' }
         Write-Host " $verdict" -ForegroundColor $(if ($verdict -eq 'PASS') { 'Green' } elseif ($verdict -eq 'SKIP') { 'Yellow' } else { 'Red' })
-        $results += [pscustomobject]@{ Unit = $u.name; Transport = $t; Scenario = $s; Result = $verdict; Detail = $detail }
+        $results += [pscustomobject]@{ Unit = $u.name; Transport = $t; Scenario = $s; Result = $verdict; Detail = $detail; Known = $false }
     }
 }
 
@@ -336,14 +346,27 @@ $pullFailed = ($LASTEXITCODE -ne 0)
 # report did not come back is an error, not a pass.
 $macByUnit = @{}
 foreach ($u in $units) { $macByUnit[$u.name] = $u.mac }
+$seenByPrefix = @{}
 foreach ($r in $results) {
     if ($r.Result -ne 'PASS' -and $r.Result -ne 'FAIL') { continue }
     $prefix = ($r.Scenario -creplace '([A-Z])', '_$1').ToLower() + "_$($r.Transport)_$($macByUnit[$r.Unit] -replace ':', '')_"
-    $found = @(Get-ChildItem $reportDir -Filter "$prefix*.json" -ErrorAction SilentlyContinue)
+    $found = @(Get-ChildItem $reportDir -Filter "$prefix*.json" -ErrorAction SilentlyContinue | Sort-Object Name)
     if ($found.Count -eq 0) {
         $why = if ($pullFailed) { "adb pull failed: $($pullOutput.Trim())" } else { 'the phone had no report for it' }
         $r.Result = 'ERROR'
         $r.Detail = (("no report collected ($why). " + $r.Detail).Trim())
+        continue
+    }
+    # A pass that carried a known issue (knownClassicLoss) says so, so the loss stays in view. A
+    # scenario run more than once has a report per run, in the order they ran.
+    $nth = [int]$seenByPrefix[$prefix]
+    $seenByPrefix[$prefix] = $nth + 1
+    if ($r.Result -eq 'PASS' -and $nth -lt $found.Count) {
+        $known = @((Get-Content $found[$nth].FullName -Raw | ConvertFrom-Json).knownIssues)
+        if ($known.Count -gt 0) {
+            $r.Known = $true
+            $r.Detail = 'known ' + ($known -join '; ')
+        }
     }
 }
 # The bytes, from the phone's HCI snoop log. Diagnostic only: a problem here never changes a verdict.
@@ -416,7 +439,7 @@ if ($CaptureBytes) {
 $summary | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $outDir 'summary.json')
 
 Write-Host ''
-$results | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Host
+$results | Select-Object Unit, Transport, Scenario, Result, Detail | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Host
 # A skipped scenario did not run, so it is not a pass: the exit code and the gate's status agree on that.
 $failed = @($results | Where-Object { $_.Result -ne 'PASS' })
 $passed = @($results | Where-Object { $_.Result -eq 'PASS' })
@@ -435,7 +458,9 @@ if ($Report) {
         "$what ($over)"
     }) | Sort-Object -Unique
     $state = if ($passed.Count -eq $results.Count) { 'success' } else { 'failure' }
-    $description = "$($passed.Count)/$($results.Count) passed on $phoneModel`: $($tested -join ', ')"
+    $withKnown = @($passed | Where-Object { $_.Known }).Count
+    $knownNote = if ($withKnown -gt 0) { " ($withKnown with known loss)" } else { '' }
+    $description = "$($passed.Count)/$($results.Count) passed$knownNote on $phoneModel`: $($tested -join ', ')"
     if ($description.Length -gt 140) { $description = $description.Substring(0, 137) + '...' }
     $context = "android-hil (driver $DriverVersion)"
     gh api -X POST "repos/$githubRepo/statuses/$commit" -f state=$state -f context=$context -f description=$description --silent
@@ -449,6 +474,11 @@ if ($Report) {
 if ($failed.Count -gt 0) {
     Write-Host "$($failed.Count) of $($results.Count) did not pass. Reports, logcat and instrument output: $outDir" -ForegroundColor Red
     exit 1
+}
+$withKnown = @($passed | Where-Object { $_.Known }).Count
+if ($withKnown -gt 0) {
+    Write-Host "All $($results.Count) passed, $withKnown with a known issue reported (see Detail). Reports: $outDir" -ForegroundColor Yellow
+    exit 0
 }
 Write-Host "All $($results.Count) passed. Reports: $outDir" -ForegroundColor Green
 exit 0

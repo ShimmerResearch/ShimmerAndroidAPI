@@ -30,6 +30,7 @@ final class HilReport {
 	private final String mac;
 	private final JSONObject json = new JSONObject();
 	private final List<String> failures = new ArrayList<>();
+	private final List<String> knownIssues = new ArrayList<>();
 	private List<StreamAnalysis.Sample> samples;
 
 	HilReport(Context context, String scenario, String transport, String mac, Bundle args) throws Exception {
@@ -117,6 +118,12 @@ final class HilReport {
 		}
 	}
 
+	/** Records a finding that belongs to a known issue (a Jira key). It is reported, and does not fail the test. */
+	void known(String issue, String finding) {
+		knownIssues.add(issue + ": " + finding);
+		Log.w(ShimmerSession.TAG, scenario + " " + transport + " " + mac + " KNOWN " + issue + ": " + finding);
+	}
+
 	List<String> failures() {
 		return failures;
 	}
@@ -125,6 +132,7 @@ final class HilReport {
 		try {
 			json.put("passed", failures.isEmpty());
 			json.put("failures", new JSONArray(failures));
+			json.put("knownIssues", new JSONArray(knownIssues));
 			json.put("events", new JSONArray(events));
 			File dir = new File(context.getExternalFilesDir(null), "hil");
 			if (!dir.exists() && !dir.mkdirs()) {
