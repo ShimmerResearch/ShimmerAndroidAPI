@@ -98,6 +98,10 @@ $targets = @(foreach ($u in $units) {
         if (-not $Transport -or $Transport -contains $t) { [pscustomobject]@{ Unit = $u; Transport = $t } }
     }
 })
+# Every Classic set runs before any BLE set. On the HIL phone (Xiaomi M2006C3LVG, Android 10) a
+# Classic connect to a Shimmer3R fails straight after BLE with another unit, and passes after BLE
+# with the Shimmer3R itself (DEV-1696).
+$targets = @($targets | Where-Object { $_.Transport -eq 'classic' }) + @($targets | Where-Object { $_.Transport -eq 'ble' })
 if ($targets.Count -eq 0) { Fail "Nothing to run: no unit lists the transport(s) $($Transport -join ', ')." }
 # knownClassicLoss: the Jira issue a unit's packet loss over Classic belongs to. Loss above the limit
 # is then reported under it and does not fail the run. Over BLE the unit is still held to the limit.
@@ -311,7 +315,15 @@ $runs = 0
 foreach ($target in $targets) {
     $u = $target.Unit
     $t = $target.Transport
+    # A set whose first scenario could not connect is not run further: the rest would each wait out
+    # the same connect. They are reported as not run, which is not a pass.
+    $unreachableIn = $null
     foreach ($s in $Scenario) {
+        if ($unreachableIn) {
+            Write-Host "Skipping $($u.name) $t $s`: the unit did not connect in $unreachableIn." -ForegroundColor Yellow
+            $results += [pscustomobject]@{ Unit = $u.name; Transport = $t; Scenario = $s; Result = 'SKIP'; Detail = "not run: the unit did not connect in $unreachableIn"; Known = $false; Retries = 0 }
+            continue
+        }
         if ($runs++ -gt 0) { Start-Sleep -Seconds $SettleSeconds }
         $label = "$($u.name) $t $s"
         Write-Host "Running $label..." -NoNewline
@@ -354,7 +366,8 @@ foreach ($target in $targets) {
         elseif ($m.Success) { $detail = $m.Groups[1].Value }
         elseif ($verdict -eq 'ERROR') { $detail = ($output -split "`n" | Select-Object -Last 3) -join ' ' }
         Write-Host " $verdict" -ForegroundColor $(if ($verdict -eq 'PASS') { 'Green' } elseif ($verdict -eq 'SKIP') { 'Yellow' } else { 'Red' })
-        $results += [pscustomobject]@{ Unit = $u.name; Transport = $t; Scenario = $s; Result = $verdict; Detail = $detail; Known = $false }
+        $results += [pscustomobject]@{ Unit = $u.name; Transport = $t; Scenario = $s; Result = $verdict; Detail = $detail; Known = $false; Retries = 0 }
+        if ($s -eq $Scenario[0] -and $verdict -eq 'FAIL' -and $detail -match 'did not connect') { $unreachableIn = $s }
     }
 }
 
@@ -381,12 +394,20 @@ foreach ($r in $results) {
     # scenario run more than once has a report per run, in the order they ran.
     $nth = [int]$seenByPrefix[$prefix]
     $seenByPrefix[$prefix] = $nth + 1
-    if ($r.Result -eq 'PASS' -and $nth -lt $found.Count) {
-        $known = @((Get-Content $found[$nth].FullName -Raw | ConvertFrom-Json).knownIssues)
+    if ($nth -ge $found.Count) { continue }
+    $written = Get-Content $found[$nth].FullName -Raw | ConvertFrom-Json
+    if ($r.Result -eq 'PASS') {
+        $known = @($written.knownIssues)
         if ($known.Count -gt 0) {
             $r.Known = $true
             $r.Detail = 'known ' + ($known -join '; ')
         }
+    }
+    # A BLE connect that was tried again (the test retries one the API reports as failed) stays in
+    # view too, pass or fail.
+    $r.Retries = @($written.connectRetries).Count
+    if ($r.Retries -gt 0) {
+        $r.Detail = (("$($r.Retries) BLE connect retr$(if ($r.Retries -eq 1) { 'y' } else { 'ies' }). " + $r.Detail).Trim())
     }
 }
 # The bytes, from the phone's HCI snoop log. Diagnostic only: a problem here never changes a verdict.
@@ -479,7 +500,11 @@ if ($Report) {
     }) | Sort-Object -Unique
     $state = if ($passed.Count -eq $results.Count) { 'success' } else { 'failure' }
     $withKnown = @($passed | Where-Object { $_.Known }).Count
-    $knownNote = if ($withKnown -gt 0) { " ($withKnown with known loss)" } else { '' }
+    $retries = [int](($results | Measure-Object -Property Retries -Sum).Sum)
+    $notes = @()
+    if ($withKnown -gt 0) { $notes += "$withKnown with known loss" }
+    if ($retries -gt 0) { $notes += "$retries BLE connect retr$(if ($retries -eq 1) { 'y' } else { 'ies' })" }
+    $knownNote = if ($notes) { " ($($notes -join ', '))" } else { '' }
     $description = "$($passed.Count)/$($results.Count) passed$knownNote on $phoneModel`: $($tested -join ', ')"
     $widened = @($units | Where-Object { $null -ne $_.accelToleranceMs2 -and $_.accelToleranceMs2 -gt 1 } |
         ForEach-Object { "$($_.name) +/-$(([double]$_.accelToleranceMs2).ToString([cultureinfo]::InvariantCulture))" })

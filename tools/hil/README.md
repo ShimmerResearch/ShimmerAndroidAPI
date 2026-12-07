@@ -63,6 +63,20 @@ To find regressions before release day, schedule step 2 nightly with Windows Tas
 
 `-Scenario resetUnit` is not a check and is not part of a default run: it connects, stops SD logging if a run left the unit logging, and disconnects.
 
+**Connecting.** Over BLE, a connect the API reports as failed (state Connection Failed) is tried
+again, up to two more times, 2 s apart. Android ends a BLE connect now and then with a general error
+(GATT status 133) whatever the peripheral, and apps and the common BLE libraries try again; the API
+itself reports the failure and leaves the retry to the app. Each retry is in the report's
+`connectRetries`, in the result's Detail and counted in the commit status, so a phone or unit that
+needs them often stays in view. Three failures in a row still fail the scenario. A Classic connect
+is not retried, and neither is a connect that stalls without the API reporting a failure.
+
+**Order.** Every unit's Classic set runs before any BLE set. On the HIL phone (Xiaomi M2006C3LVG,
+Android 10) a Classic connect to a Shimmer3R fails straight after BLE with another unit, and passes
+after BLE with the Shimmer3R itself or after a few idle minutes (DEV-1696). If the first scenario of
+a set fails because the unit did not connect, the rest of that set is not run: each is reported as
+SKIP, "not run", which is not a pass.
+
 Every scenario also fails if an API call doesn't return within 10 s. The report then holds every thread's stack, which a phone without root can't otherwise give, and the scenario stops. If the whole test process still never finishes, the runner force-stops it after `-ScenarioTimeoutSeconds` (600) and records TIMEOUT.
 
 The packet checks use the device's own timestamps, so a loss is a gap in the device's sequence, not
