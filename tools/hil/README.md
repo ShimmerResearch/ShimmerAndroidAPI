@@ -146,7 +146,10 @@ since Android uses those unchanged.
      ignores it (LogAndStream v1.01.002 on Shimmer3, v1.01.004 on Shimmer3R), and the API still
      shows the unit logging. That includes the released Shimmer3 v1.01.014 and Shimmer3R v1.01.030,
      which build DEV-1431's NACK out. Firmware built with the NACK on (`LOG_START_REFUSAL_NACK` 1
-     in log-and-stream-common) refuses the start instead, and the API shows the unit not logging.
+     in log-and-stream-common) refuses the start instead, and the API shows the unit not logging,
+     but only on a connection that opted in (`SET_FEATURE` `FEATURE_LOG_START_NACK`, DEV-1701).
+     The driver's connect sequence opts in from the Java API release after 0.11.13_beta; with an
+     older driver such firmware still ACKs the start.
      Neither logs anything, so these scenarios fail at once, saying the unit is docked or on USB,
      rather than pass without logging anything or fail on the refusal. None of the scenarios sends
      a start the unit will refuse: the unit tests (`AAPI_00012`) cover the refusal.
