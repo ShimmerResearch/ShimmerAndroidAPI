@@ -138,9 +138,13 @@ since Android uses those unchanged.
      Consensys.
    - **SD card in, and off the dock and USB,** for `midStreamSet`, `inStream` and `connectReady`.
      Docked, or with USB plugged into a Shimmer3R, the firmware ACKs a start of SD logging and then
-     ignores it (LogAndStream v1.01.002 on Shimmer3, v1.01.004 on Shimmer3R). The API still shows
-     the unit logging, so these scenarios fail at once, saying the unit is docked or on USB, rather
-     than pass without logging anything.
+     ignores it (LogAndStream v1.01.002 on Shimmer3, v1.01.004 on Shimmer3R), and the API still
+     shows the unit logging. That includes the released Shimmer3 v1.01.014 and Shimmer3R v1.01.030,
+     which build DEV-1431's NACK out. Firmware built with the NACK on (`LOG_START_REFUSAL_NACK` 1
+     in log-and-stream-common) refuses the start instead, and the API shows the unit not logging.
+     Neither logs anything, so these scenarios fail at once, saying the unit is docked or on USB,
+     rather than pass without logging anything or fail on the refusal. None of the scenarios sends
+     a start the unit will refuse: the unit tests (`AAPI_00012`) cover the refusal.
    - **Lying still** during `streamRest`.
 4. **List the units:** copy `rig-android.example.json` to `rig-android.json` and fill in each name,
    MAC, `type` (`Shimmer3` or `Shimmer3R`) and `transports` (`["classic"]`, `["ble"]` or both;
