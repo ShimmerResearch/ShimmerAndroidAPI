@@ -689,6 +689,7 @@ public class Shimmer extends ShimmerBluetooth{
 	 * Stop all threads
 	 */
 	public void stop() {
+		stopPingTask();
 		if (mTimerReadStatus!=null) {
 			mTimerReadStatus.cancel();
 			mTimerReadStatus.purge();
@@ -1254,6 +1255,7 @@ public class Shimmer extends ShimmerBluetooth{
 	 * Indicate that the connection was lost and notify the UI Activity.
 	 */
 	protected void connectionLost() {
+		stopPingTask();
 		if (mIOThread != null) {
 			mIOThread.stop = true;
 			mIOThread = null;
@@ -1619,7 +1621,8 @@ public class Shimmer extends ShimmerBluetooth{
 				new ObjectCluster(mShimmerUserAssignedName, getBluetoothAddress(), mBluetoothRadioState));
 		//TODO: Delete this...
 		//mHandler.obtainMessage(ShimmerBluetooth.MSG_IDENTIFIER_STATE_CHANGE, MSG_STATE_STREAMING, -1, new ObjectCluster(mShimmerUserAssignedName,getBluetoothAddress(),mBluetoothRadioState)).sendToTarget();
-		
+
+		startPingTask(); //keep Android from putting the link into sniff mode (DEV-1695)
 	}
 
 	/*
@@ -2135,60 +2138,158 @@ public class Shimmer extends ShimmerBluetooth{
 		//sendMsgToHandlerListTarget(ShimmerBluetooth.MSG_IDENTIFIER_STATE_CHANGE, obj);
 	}
 
+	/*
+	 * Streaming keep-alive (DEV-1695).
+	 *
+	 * Android puts a Bluetooth Classic link into sniff mode once the phone has
+	 * written nothing to it for 5 s (a 495 ms sniff interval on the phones tested).
+	 * Data arriving from the unit does not count, so a stream sniffs about every
+	 * 5.5 s. The RN4678 accepts sniff and holds its data for up to about 0.9 s each
+	 * time, and the unit loses samples while it does. A small write every 2 s keeps
+	 * the link active. The RN42 refuses sniff, so it needs none, but a write costs
+	 * it nothing either.
+	 */
+
+	/** The default streaming keep-alive period: under half the phone's 5 s idle time */
+	public static final long DEFAULT_STREAMING_KEEP_ALIVE_PERIOD_MS = 2000;
+
+	/**
+	 * DUMMY_COMMAND. Shimmer3 LogAndStream v1.00.013 and later, and Shimmer3R
+	 * v1.00.046 and later, consume it with no reply and no side effect. Earlier
+	 * firmware ACKs it, and a stray ACK while streaming completes whatever SET
+	 * command is in flight, so it goes only to firmware that consumes it.
+	 */
 	private static final byte PING_BYTE = (byte) 0xB5;
+
+	private volatile long mStreamingKeepAlivePeriodMs = DEFAULT_STREAMING_KEEP_ALIVE_PERIOD_MS;
+	/** An array, so that deepClone() can still serialise this */
+	private final Object mPingLock = new Object[0];
 	private transient java.util.concurrent.ScheduledExecutorService pingExec;
 	private transient java.util.concurrent.ScheduledFuture<?> pingTask;
 
-	public void startPingTask() {
-		if (pingExec != null && !pingExec.isShutdown()) return;
-
-		pingExec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-			Thread t = new Thread(r, "ShimmerPing");
-			t.setDaemon(true);
-			android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
-			return t;
-		});
-
-		// schedule every 2 seconds
-		pingTask = pingExec.scheduleWithFixedDelay(() -> {
-			try {
-				if (mIsStreaming)
-				{
-					write(new byte[]{PING_BYTE});
-				} else {
-					stopPingTask();
-				}
-			} catch (Throwable e) {
-				// If device disconnects, stop pings
+	/**
+	 * Sets how often the streaming keep-alive writes to the unit, to keep Android
+	 * from putting the Bluetooth Classic link into sniff mode. Applies from the
+	 * next stream, or straight away while streaming.
+	 *
+	 * @param periodMs the period in ms, or 0 to turn the keep-alive off. Android's
+	 *            idle time is 5 s, so a period of 5000 ms or more lets the link
+	 *            sniff anyway.
+	 */
+	public void setStreamingKeepAlivePeriodMs(long periodMs) {
+		if (periodMs < 0) {
+			throw new IllegalArgumentException("keep-alive period " + periodMs + " ms: use 0 to turn it off");
+		}
+		mStreamingKeepAlivePeriodMs = periodMs;
+		synchronized (mPingLock) {
+			if (pingExec != null) {
 				stopPingTask();
+				startPingTask();
 			}
-		}, 2, 2, java.util.concurrent.TimeUnit.SECONDS);
-	}
-
-	public void stopPingTask() {
-		if (pingTask != null) pingTask.cancel(true);
-		if (pingExec != null) {
-			pingExec.shutdownNow();
-			pingExec = null;
 		}
 	}
 
+	/** @return the streaming keep-alive period in ms, 0 if it is off */
+	public long getStreamingKeepAlivePeriodMs() {
+		return mStreamingKeepAlivePeriodMs;
+	}
 
-	@Override
-	public void startStreaming() throws ShimmerException {
-		super.startStreaming();
-		if (getHardwareVersion()== ShimmerVerDetails.HW_ID.SHIMMER_3R
-				&& isThisVerCompatibleWith(ShimmerVerDetails.FW_ID.LOGANDSTREAM, 1, 0, 46)) {
-			startPingTask();
+	/** Whether this unit's firmware consumes DUMMY_COMMAND without replying */
+	protected boolean isSupportedSilentDummyCommand() {
+		return (getHardwareVersion() == ShimmerVerDetails.HW_ID.SHIMMER_3R
+					&& isThisVerCompatibleWith(ShimmerVerDetails.FW_ID.LOGANDSTREAM, 1, 0, 46))
+				|| (getHardwareVersion() == ShimmerVerDetails.HW_ID.SHIMMER_3
+					&& isThisVerCompatibleWith(ShimmerVerDetails.FW_ID.LOGANDSTREAM, 1, 0, 13));
+	}
+
+	/**
+	 * Starts the streaming keep-alive, if it is on and this unit has one. It runs
+	 * until the stream stops or the connection does. Streaming starting calls it,
+	 * through isNowStreaming().
+	 */
+	public void startPingTask() {
+		long periodMs = mStreamingKeepAlivePeriodMs;
+		if (periodMs <= 0 || getFirmwareIdentifier() != ShimmerVerDetails.FW_ID.LOGANDSTREAM) {
+			return;
+		}
+		synchronized (mPingLock) {
+			if (pingExec != null) {
+				return;
+			}
+			pingExec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+				Thread t = new Thread(r, "ShimmerPing");
+				t.setDaemon(true);
+				android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+				return t;
+			});
+			pingTask = pingExec.scheduleWithFixedDelay(this::streamingKeepAliveTick,
+					periodMs, periodMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+		}
+	}
+
+	/** @return whether the streaming keep-alive is running */
+	protected boolean isPingTaskRunning() {
+		synchronized (mPingLock) {
+			return pingExec != null;
+		}
+	}
+
+	/** Stops the streaming keep-alive. A write already under way finishes. */
+	public void stopPingTask() {
+		synchronized (mPingLock) {
+			if (pingTask != null) {
+				pingTask.cancel(false);
+				pingTask = null;
+			}
+			if (pingExec != null) {
+				pingExec.shutdown();
+				pingExec = null;
+			}
+		}
+	}
+
+	/**
+	 * One write of the streaming keep-alive: DUMMY_COMMAND where the firmware
+	 * consumes it silently, otherwise GET_STATUS_COMMAND, as
+	 * readStatusLogAndStream() sends it while streaming.
+	 */
+	protected void streamingKeepAliveTick() {
+		try {
+			if (!isStreaming() || getFirmwareIdentifier() != ShimmerVerDetails.FW_ID.LOGANDSTREAM) {
+				stopPingTask();
+				return;
+			}
+			if (isSupportedSilentDummyCommand()) {
+				writeBytes(new byte[]{PING_BYTE});
+			}
+			else if (isSupportedInStreamCmds()) {
+				// A queued command in flight has just written to the link, and its
+				// reply is easier to follow with nothing else on the way back
+				if (mWaitForAck || mWaitForResponse) {
+					return;
+				}
+				// One GET_STATUS reply awaited at a time. A late one still parses after
+				// a data packet, where every in-stream response does.
+				synchronized (mUnqueuedRepliesAwaited) {
+					if (!mUnqueuedRepliesAwaited.contains(STATUS_RESPONSE)) {
+						mUnqueuedRepliesAwaited.add(STATUS_RESPONSE);
+					}
+				}
+				writeBytes(new byte[]{GET_STATUS_COMMAND});
+			}
+			else {
+				stopPingTask();
+			}
+		} catch (Throwable e) {
+			// A disconnect mid-write: the stream is over
+			Log.d(mClassName, "Streaming keep-alive stopped: " + e);
+			stopPingTask();
 		}
 	}
 
 	@Override
 	public void stopStreaming(){
+		stopPingTask();
 		super.stopStreaming();
-		if (getHardwareVersion()== ShimmerVerDetails.HW_ID.SHIMMER_3R
-		&& isThisVerCompatibleWith(ShimmerVerDetails.FW_ID.LOGANDSTREAM, 1, 0, 46)) {
-			stopPingTask();
-		}
 	}
 }
