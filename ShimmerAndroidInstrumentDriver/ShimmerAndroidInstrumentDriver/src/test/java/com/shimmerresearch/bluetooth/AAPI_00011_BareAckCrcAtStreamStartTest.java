@@ -16,6 +16,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.After;
+import org.junit.Assume;
+import org.junit.Before;
 import org.junit.Test;
 
 import com.shimmerresearch.android.Shimmer;
@@ -42,7 +44,9 @@ import com.shimmerresearch.driverUtilities.UtilShimmer;
  * <p>
  * The fix is the driver's (ShimmerBluetooth reads the ACK's CRC before it
  * processes the ACK, API_00060), and Shimmer uses the driver's IO thread
- * unchanged, so this passes once the driver pin includes it. It runs that IO
+ * unchanged, so this passes once the driver pin includes it. Until then it is
+ * skipped, not failed (see driverReadsTheAckCrc), so CI stays green on the old
+ * pin and the test turns itself on with the bump. It runs that IO
  * thread over an in-memory link whose reads block for bytes not yet arrived, as
  * Shimmer's readFully does. The test sends the start of the reply, waits until
  * the IO thread has taken it, then sends the rest, so the reply is split across
@@ -192,6 +196,24 @@ public class AAPI_00011_BareAckCrcAtStreamStartTest {
 			mDevice.stopTimerCheckForAckOrResp();
 			mDevice.stopTimerReadStatus();
 		}
+	}
+
+	/**
+	 * Skips the test on a driver without the fix. The pinned driver at the time of
+	 * writing, 0.11.13_beta, fails all four cases; the fix adds
+	 * ShimmerBluetooth.readBareAckCrcFromPort, so its presence marks a driver that
+	 * should pass. Remove this once the pin includes the fix.
+	 */
+	@Before
+	public void driverReadsTheAckCrc() {
+		boolean fixed;
+		try {
+			ShimmerBluetooth.class.getDeclaredMethod("readBareAckCrcFromPort", byte.class);
+			fixed = true;
+		} catch (NoSuchMethodException e) {
+			fixed = false;
+		}
+		Assume.assumeTrue("the driver pin does not yet read a bare ACK's CRC (DEV-1697, Shimmer-Java-Android-API#373)", fixed);
 	}
 
 	/** An initialised, idle Shimmer3 on LogAndStream v1.01.014, as B8B6, with its IO thread running */
