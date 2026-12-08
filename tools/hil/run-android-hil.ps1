@@ -43,7 +43,7 @@ param(
     [int]$Seconds = 30,
     [ValidateSet('off', '1', '2')]
     [string]$Crc = '2',
-    [double]$MaxLossPercent = 1.0,
+    [double]$MaxLossPercent = 0.5,
     [switch]$SkipBuild,
     # Run the test APKs already on the phone instead of installing them. For phones that ask before
     # every install over USB (MIUI): install the two APKs once by hand, tapping Install, then use this.

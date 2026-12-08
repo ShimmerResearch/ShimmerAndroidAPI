@@ -63,8 +63,8 @@ To find regressions before release day, schedule step 2 nightly with Windows Tas
 
 | Scenario | What it does | Fails when |
 |---|---|---|
-| `streamRest` | Connects, writes an accel-only config at `-Rate` (default 256 Hz), streams for `-Seconds` (default 30) with the unit lying still, then stops and disconnects. | It can't connect or configure; more than `-MaxLossPercent` (1 %) of packets are lost; a timestamp doesn't increase, or leaps more than a second ahead of when it arrived (a bad unwrap, not loss); the timestamps give no rate, or one more than 1 % off the configured rate; the stream goes silent for over a second before the test stops it; accel is more than 1 m/s² from 9.81; or the API logs a "Packet syncing problem". |
-| `midStreamSet` | While streaming, starts and stops SD logging and reads the battery, three times. | One of those calls fails, or a battery reply isn't decoded within 5 s; logging doesn't start or stop (the DEV-1148 symptom with a link CRC on); a packet is lost around a battery read, or more than `-MaxLossPercent` away from the SD transitions; the timestamps fail the same rate and silence checks as `streamRest`; or there's a parser error. Packets missing within 1 s of an SD logging start or stop are reported, not failed: the unit itself pauses while it opens its file, which is for the firmware HIL bench to judge. A start counts from both the command and the unit confirming it (here and in `inStream`): the pause comes up to 0.71 s after the confirmation, which can be more than 1 s after the command. Needs an SD card in the unit, off the dock and USB. |
+| `streamRest` | Connects, writes an accel-only config at `-Rate` (default 256 Hz), streams for `-Seconds` (default 30) with the unit lying still, then stops and disconnects. | It can't connect or configure; more than `-MaxLossPercent` (0.5 %) of packets are lost; a timestamp doesn't increase, or leaps more than a second ahead of when it arrived (a bad unwrap, not loss); the timestamps give no rate, or one more than 1 % off the configured rate; the stream goes silent for over a second before the test stops it; accel is more than 1 m/s² from 9.81; or the API logs a "Packet syncing problem". |
+| `midStreamSet` | While streaming, starts and stops SD logging and reads the battery, three times. | One of those calls fails, or a battery reply isn't decoded within 5 s; logging doesn't start or stop (the DEV-1148 symptom with a link CRC on); a packet is lost around a battery read, or more than `-MaxLossPercent` away from the SD transitions; the timestamps fail the same rate and silence checks as `streamRest`; or there's a parser error. Packets missing within 1 s of an SD logging start or stop are reported, not failed: the unit itself pauses while it opens its file, which is for the firmware HIL bench to judge. So is a timestamp that leaps more than a second ahead within 3 s of a start or stop (here and in `inStream`): the unit can pause for over a second, which makes its own gap look like a leap. A start counts from both the command and the unit confirming it (here and in `inStream`): the pause comes up to 0.71 s after the confirmation, which can be more than 1 s after the command. Needs an SD card in the unit, off the dock and USB. |
 | `reconnectLoop` | Connects, streams for 5 s and disconnects, five times. | Any cycle fails to connect within 30 s, loses packets, fails the rate and silence checks, or logs a parser error. |
 | `inStream` | While streaming, three times: starts SD logging, stops it, and then reads the battery and the status four times, 200 ms apart, so each read is answered before the next goes out. The first read goes out 100 ms after the stop call, so it reaches the unit after the stop command and inside the ~100 ms the unit pauses its data packets while it closes its file (DEV-1291); it is a battery read in one round and a status read in the next. The reads are not sent in a burst: the firmware holds one command at a time, and a read that reaches it within about 15 ms before the stop is never answered (DEV-1686). Then, three times, stops and starts logging back to back, so the queued start goes out in that pause. | A battery read isn't answered, or fewer status replies than reads are decoded; logging doesn't stop or restart, or a command stays queued; a command times out; there's a parser error; more than `-MaxLossPercent` of packets are lost away from the SD transitions and the reads; or the timestamps fail the same rate and silence checks as `streamRest`. Loss near the reads is reported, not failed: a Shimmer3 now and then skips a sample around a battery read itself. The report's `repliesInAPause` counts the replies that came with no data packet before them. Needs an SD card in the unit, off the dock and USB. |
 | `connectReady` | Connects to the unit idle, starts SD logging, disconnects and connects again while it logs, then stops logging. | The unit is reported ready (a CONNECTED or SDLOGGING state message, or that state in the API) more than 250 ms before `NOTIFICATION_SHIMMER_FULLY_INITIALIZED`, which marks the end of the connect sequence (DEV-1275); or the connect doesn't end in CONNECTED, or SDLOGGING while logging. Needs an SD card in the unit, off the dock and USB. |
@@ -93,6 +93,11 @@ Every scenario also fails if an API call doesn't return within 10 s. The report 
 The packet checks use the device's own timestamps, so a loss is a gap in the device's sequence, not
 phone scheduling. They follow the firmware HIL harness in log-and-stream-common `Test/hil` (DEV-1165),
 so this can later run there as a tier.
+
+The loss limit is 0.5 %. A healthy link loses none, or a few packets: across the bench's runs the
+most a healthy 30 s stream lost was 0.08 %, and one 5 s stream lost 0.37 %. The fault the limit is
+there to catch is far larger: one sniff-mode gap on an RN4678 unit is about 1 % of a 30 s stream at
+256 Hz, and a stream without the keep-alive lost 3 to 5 % (DEV-1695).
 
 ### What it does not test
 Over BLE the tests run the driver's own streaming parser, the one the PC and MATLAB use. Over Classic
@@ -158,13 +163,15 @@ since Android uses those unchanged.
      ```
      A `-Report` run names every unit above 1.0 in the commit status.
    - **`knownClassicLoss`** (optional) names the Jira issue that unit's packet loss over Classic
-     belongs to, as `"knownClassicLoss": "DEV-1379"`. Loss above the limit is then reported under
+     belongs to, as `"knownClassicLoss": "DEV-1695"`. Loss above the limit is then reported under
      that issue, in the result's Detail and in the report's `knownIssues`, and does not fail the
      run. It applies to that unit over Classic only; over BLE the unit is still held to the limit,
-     and every other check still applies. It is for a Shimmer3 with the RN4678 radio, which loses
-     packets over Classic on some phones whatever the host software (DEV-1379). The commit status
-     counts these passes ("with known loss"). Don't set it on a unit to get past a loss that has
-     no ticket.
+     and every other check still applies. Most units need none. Since the streaming keep-alive
+     (DEV-1695) an RN4678 Shimmer3 loses nothing over Classic to a phone, as an RN42 unit and a
+     Shimmer3R lose nothing. It is for a Shimmer3 whose RN4678 is on radio firmware V1.00.5, which
+     still loses packets over Classic until the unit's firmware groups its samples (DEV-1695). The
+     commit status counts these passes ("with known loss"). Don't set it on a unit to get past a
+     loss that has no ticket.
 5. **Credentials for GitHub Packages,** where the driver comes from. Either set `gpr.usr` and
    `gpr.key` in `%USERPROFILE%\.gradle\gradle.properties`, or let the script use your `gh` login
    after granting it the packages scope once:

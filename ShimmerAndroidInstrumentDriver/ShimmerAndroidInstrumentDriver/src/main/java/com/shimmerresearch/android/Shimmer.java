@@ -2148,6 +2148,15 @@ public class Shimmer extends ShimmerBluetooth{
 	 * time, and the unit loses samples while it does. A small write every 2 s keeps
 	 * the link active. The RN42 refuses sniff, so it needs none, but a write costs
 	 * it nothing either.
+	 *
+	 * The keep-alive is deliberately not limited to the RN4678. The cause is the
+	 * phone's link policy, so any radio that accepts sniff is exposed, and a unit
+	 * whose radio could not be identified would otherwise lose samples with no
+	 * error.
+	 *
+	 * It runs on LogAndStream firmware only. BtStream gets none, so an RN4678 unit
+	 * on BtStream can still lose samples to sniff: which command BtStream would
+	 * take silently while streaming has not been checked.
 	 */
 
 	/** The default streaming keep-alive period: under half the phone's 5 s idle time */
@@ -2217,9 +2226,14 @@ public class Shimmer extends ShimmerBluetooth{
 				return;
 			}
 			pingExec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-				Thread t = new Thread(r, "ShimmerPing");
+				// setThreadPriority(int) sets the calling thread's priority, so it is called on
+				// the ping thread itself. Called here in the factory, it raised whichever thread
+				// started the keep-alive: the IO thread, from isNowStreaming().
+				Thread t = new Thread(() -> {
+					android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+					r.run();
+				}, "ShimmerPing");
 				t.setDaemon(true);
-				android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
 				return t;
 			});
 			pingTask = pingExec.scheduleWithFixedDelay(this::streamingKeepAliveTick,

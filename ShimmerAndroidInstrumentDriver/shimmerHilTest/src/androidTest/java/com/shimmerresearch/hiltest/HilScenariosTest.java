@@ -45,7 +45,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *   seconds         stream_rest duration, default 30
  *   cycles          mid_stream_set / reconnect_loop / in_stream repetitions, default 3 / 5 / 3
  *   crc             link CRC to ask for: off, 1 or 2 (default 2; the driver may settle on less)
- *   maxLossPercent  default 1.0
+ *   maxLossPercent  default 0.5
  *   knownClassicLoss  a Jira key: over Classic, loss above the limit is reported under it, not failed
  *   queueStressSeconds  how long queue_stress queues reads, default 60
  *   accelTolerance  m/s^2 either side of 9.81 at rest, default 1.0
@@ -230,7 +230,7 @@ public class HilScenariosTest {
 		begin("stream_rest");
 		double rate = arg("rate", 256.0);
 		int seconds = arg("seconds", 30);
-		double maxLoss = arg("maxLossPercent", 1.0);
+		double maxLoss = arg("maxLossPercent", 0.5);
 		double accelTolerance = arg("accelTolerance", 1.0);
 		if (connectAndConfigure(rate)) {
 			double deviceRate = session.rateOnDevice();
@@ -274,7 +274,7 @@ public class HilScenariosTest {
 		begin("mid_stream_set");
 		double rate = arg("rate", 256.0);
 		int cycles = arg("cycles", 3);
-		double maxLoss = arg("maxLossPercent", 1.0);
+		double maxLoss = arg("maxLossPercent", 0.5);
 		if (connectAndConfigure(rate) && checkCanLog()) {
 			ShimmerBluetooth d = session.device();
 			double deviceRate = d.getSamplingRateShimmer();
@@ -358,7 +358,7 @@ public class HilScenariosTest {
 					elsewherePercent, elsewhere, maxLoss));
 			report.check(a.received > 0, "stream: no packets received");
 			report.check(a.nonIncreasing == 0, "stream: " + a.nonIncreasing + " timestamps did not increase");
-			checkJumps(a, "stream");
+			checkJumpsAwayFrom(a, sdMoments, "stream");
 			checkTimeline(a, samples, stoppedAtMs, deviceRate, "stream");
 			int parserErrors = session.parserErrorsSince(marker);
 			report.put("parserErrors", parserErrors);
@@ -406,7 +406,7 @@ public class HilScenariosTest {
 		begin("in_stream");
 		double rate = arg("rate", 256.0);
 		int cycles = arg("cycles", 3);
-		double maxLoss = arg("maxLossPercent", 1.0);
+		double maxLoss = arg("maxLossPercent", 0.5);
 		if (connectAndConfigure(rate) && checkCanLog()) {
 			double deviceRate = session.rateOnDevice();
 			checkRate(deviceRate, "stream");
@@ -688,7 +688,7 @@ public class HilScenariosTest {
 	@Test
 	public void samplingRates() throws Exception {
 		begin("sampling_rates");
-		double maxLoss = arg("maxLossPercent", 1.0);
+		double maxLoss = arg("maxLossPercent", 0.5);
 		long start = System.currentTimeMillis();
 		boolean connected = session.connect(30000);
 		report.put("connectMs", System.currentTimeMillis() - start);
@@ -959,7 +959,7 @@ public class HilScenariosTest {
 		begin("reconnect_loop");
 		double rate = arg("rate", 256.0);
 		int cycles = arg("cycles", 5);
-		double maxLoss = arg("maxLossPercent", 1.0);
+		double maxLoss = arg("maxLossPercent", 0.5);
 		List<Long> connectTimes = new ArrayList<>();
 		for (int i = 1; i <= cycles; i++) {
 			String what = "cycle " + i;
