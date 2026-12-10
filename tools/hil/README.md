@@ -38,6 +38,17 @@ It exits 0 when everything passed, 1 when anything failed, errored, timed out or
    - the default rate, duration, link CRC and loss limit, and a fresh build (no `-SkipBuild`);
    - this checkout's library source;
    - a clean working tree, pushed.
+   **If a few scenarios fail,** run only those again, without repeating the rest:
+   ```powershell
+   .	ools\hilun-android-hil.ps1 -Report -RerunFailed
+   ```
+   It finds this commit's last `-Report` run under `tools\hil\out`, keeps its passes, runs
+   everything that did not pass, and posts the two together as the commit status. The table's Run
+   column says which run each pass came from, and the status counts the passes that needed it
+   ("on a rerun"). It can be repeated. It refuses if the commit, the driver, the phone, or the
+   rig's units, transports and scenarios differ from that run, so a pass is never carried over to
+   other code or other hardware. Look at why a scenario failed before running it again: a rerun is
+   for a failure with a cause outside the library, not a way to try until it passes.
 3. Run **Release Android API** with the same driver (blank picks the newest, as the script does).
    It looks up that status for the commit it's releasing and the driver it builds against, and
    stops before building anything unless it passed. The release notes then say what was tested.
@@ -52,21 +63,41 @@ To find regressions before release day, schedule step 2 nightly with Windows Tas
 
 | Scenario | What it does | Fails when |
 |---|---|---|
-| `streamRest` | Connects, writes an accel-only config at `-Rate` (default 256 Hz), streams for `-Seconds` (default 30) with the unit lying still, then stops and disconnects. | It can't connect or configure; more than `-MaxLossPercent` (1 %) of packets are lost; a timestamp doesn't increase, or leaps more than a second ahead of when it arrived (a bad unwrap, not loss); the timestamps give no rate, or one more than 1 % off the configured rate; the stream goes silent for over a second before the test stops it; accel is more than 1 m/s² from 9.81; or the API logs a "Packet syncing problem". |
-| `midStreamSet` | While streaming, starts and stops SD logging and reads the battery, three times. | One of those calls fails, or a battery reply isn't decoded within 5 s; logging doesn't start or stop (the DEV-1148 symptom with a link CRC on); a packet is lost around a battery read, or more than `-MaxLossPercent` away from the SD transitions; the timestamps fail the same rate and silence checks as `streamRest`; or there's a parser error. Packets missing within 1 s of an SD logging start or stop are reported, not failed: the unit itself pauses while it opens its file, which is for the firmware HIL bench to judge. A start counts from both the command and the unit confirming it (here and in `inStream`): the pause comes up to 0.71 s after the confirmation, which can be more than 1 s after the command. Needs an SD card in the unit, off the dock and USB. |
+| `streamRest` | Connects, writes an accel-only config at `-Rate` (default 256 Hz), streams for `-Seconds` (default 30) with the unit lying still, then stops and disconnects. | It can't connect or configure; more than `-MaxLossPercent` (0.5 %) of packets are lost; a timestamp doesn't increase, or leaps more than a second ahead of when it arrived (a bad unwrap, not loss); the timestamps give no rate, or one more than 1 % off the configured rate; the stream goes silent for over a second before the test stops it; accel is more than 1 m/s² from 9.81; or the API logs a "Packet syncing problem". |
+| `midStreamSet` | While streaming, starts and stops SD logging and reads the battery, three times. | One of those calls fails, or a battery reply isn't decoded within 5 s; logging doesn't start or stop (the DEV-1148 symptom with a link CRC on); a packet is lost around a battery read, or more than `-MaxLossPercent` away from the SD transitions; the timestamps fail the same rate and silence checks as `streamRest`; or there's a parser error. Packets missing within 1 s of an SD logging start or stop are reported, not failed: the unit itself pauses while it opens its file, which is for the firmware HIL bench to judge. So is a timestamp that leaps more than a second ahead within 3 s of a start or stop (here and in `inStream`): the unit can pause for over a second, which makes its own gap look like a leap. A start counts from both the command and the unit confirming it (here and in `inStream`): the pause comes up to 0.71 s after the confirmation, which can be more than 1 s after the command. Needs an SD card in the unit, off the dock and USB. |
 | `reconnectLoop` | Connects, streams for 5 s and disconnects, five times. | Any cycle fails to connect within 30 s, loses packets, fails the rate and silence checks, or logs a parser error. |
-| `inStream` | While streaming, three times: starts SD logging, stops it, and reads the battery and the status every 40 ms for 400 ms, so some reads land in the ~100 ms the unit pauses its data packets while it closes its file (DEV-1291). Then, three times, stops and starts logging back to back, so the queued start goes out in that pause. | A battery read isn't answered, or fewer status replies than reads are decoded; logging doesn't stop or restart, or a command stays queued; a command times out; there's a parser error; more than `-MaxLossPercent` of packets are lost away from the SD transitions and the reads; or the timestamps fail the same rate and silence checks as `streamRest`. Loss near the reads is reported, not failed: a Shimmer3 now and then skips a sample around a battery read itself. The report's `repliesInAPause` counts the replies that came with no data packet before them. Needs an SD card in the unit, off the dock and USB. |
+| `inStream` | While streaming, three times: starts SD logging, stops it, and then reads the battery and the status four times, 200 ms apart, so each read is answered before the next goes out. The first read goes out 100 ms after the stop call, so it reaches the unit after the stop command and inside the ~100 ms the unit pauses its data packets while it closes its file (DEV-1291); it is a battery read in one round and a status read in the next. The reads are not sent in a burst: the firmware holds one command at a time, and a read that reaches it within about 15 ms before the stop is never answered (DEV-1686). Then, three times, stops and starts logging back to back, so the queued start goes out in that pause. | A battery read isn't answered, or fewer status replies than reads are decoded; logging doesn't stop or restart, or a command stays queued; a command times out; there's a parser error; more than `-MaxLossPercent` of packets are lost away from the SD transitions and the reads; or the timestamps fail the same rate and silence checks as `streamRest`. Loss near the reads is reported, not failed: a Shimmer3 now and then skips a sample around a battery read itself. The report's `repliesInAPause` counts the replies that came with no data packet before them. Needs an SD card in the unit, off the dock and USB. |
 | `connectReady` | Connects to the unit idle, starts SD logging, disconnects and connects again while it logs, then stops logging. | The unit is reported ready (a CONNECTED or SDLOGGING state message, or that state in the API) more than 250 ms before `NOTIFICATION_SHIMMER_FULLY_INITIALIZED`, which marks the end of the connect sequence (DEV-1275); or the connect doesn't end in CONNECTED, or SDLOGGING while logging. Needs an SD card in the unit, off the dock and USB. |
 | `queueStress` | Connected and idle, with the API's timers on as in an app: four threads queue battery and status reads in tight loops for 60 s, keeping the queue under 8. Each queued read takes the device's lock and then the queue's while the IO thread fetches the next instruction, the window DEV-1266's lock-order deadlock needs. Idle, because while streaming Android writes these reads straight out, unqueued. | A read doesn't return within 10 s, or no read returns for 10 s (the report then holds every thread's stack); a read throws; or the queue doesn't drain within 15 s after the reads stop. No SD card needed. On driver 0.11.7_beta, which has the deadlock, this is the scenario to reproduce it. |
 | `samplingRates` | Writes 51.2, 256 and 512 Hz in turn, the way the examples configure, and streams 5 s at each; then writes the unit's own rate back. Every configure but the first comes straight after a `stopStreaming()`, as an app that changes the rate does: up to driver 0.11.10_beta the stop's reply then retired the configuration's first chunk, the one holding the sampling rate (DEV-1306). | A configuration doesn't complete within 20 s, or the rate read back from the unit isn't the one written; or a stream fails `streamRest`'s loss, timestamp, rate and silence checks, or logs a parser error. No SD card needed. |
+| `buttonLogMode` | Configuration byte 232, the event channel (DEV-1675). Writes 0x01 (the button does nothing; only a host command starts logging) and then 0x04 (a double press starts and stops logging, every press recorded), each the way apps are told to: a clone, `setButtonLogMode`, `AssembleShimmerConfig`, `configureShimmer`. After each it disconnects and connects again, so the byte checked is the one the unit reads from its own memory. Then it writes the unit's own byte back. | A configuration doesn't complete within 20 s, the unit doesn't reconnect, or the byte read back isn't the one written (corrected for the board, as the driver and firmware do). On firmware without the event channel (the connect's probe refused) there is nothing to check: the report's `eventChannel` says so and it passes. What the button then does is checked by hand. No SD card needed. |
 
 `-Scenario resetUnit` is not a check and is not part of a default run: it connects, stops SD logging if a run left the unit logging, and disconnects.
+
+**Connecting.** Over BLE, a connect the API reports as failed (state Connection Failed) is tried
+again, up to two more times, 2 s apart. Android ends a BLE connect now and then with a general error
+(GATT status 133) whatever the peripheral, and apps and the common BLE libraries try again; the API
+itself reports the failure and leaves the retry to the app. Each retry is in the report's
+`connectRetries`, in the result's Detail and counted in the commit status, so a phone or unit that
+needs them often stays in view. Three failures in a row still fail the scenario. A Classic connect
+is not retried, and neither is a connect that stalls without the API reporting a failure.
+
+**Order.** Every unit's Classic set runs before any BLE set. On the HIL phone (Xiaomi M2006C3LVG,
+Android 10) a Classic connect to a Shimmer3R fails straight after BLE with another unit, and passes
+after BLE with the Shimmer3R itself or after a few idle minutes (DEV-1696). If the first scenario of
+a set fails because the unit did not connect, the rest of that set is not run: each is reported as
+SKIP, "not run", which is not a pass.
 
 Every scenario also fails if an API call doesn't return within 10 s. The report then holds every thread's stack, which a phone without root can't otherwise give, and the scenario stops. If the whole test process still never finishes, the runner force-stops it after `-ScenarioTimeoutSeconds` (600) and records TIMEOUT.
 
 The packet checks use the device's own timestamps, so a loss is a gap in the device's sequence, not
 phone scheduling. They follow the firmware HIL harness in log-and-stream-common `Test/hil` (DEV-1165),
 so this can later run there as a tier.
+
+The loss limit is 0.5 %. A healthy link loses none, or a few packets: across the bench's runs the
+most a healthy 30 s stream lost was 0.08 %, and one 5 s stream lost 0.37 %. The fault the limit is
+there to catch is far larger: one sniff-mode gap on an RN4678 unit is about 1 % of a 30 s stream at
+256 Hz, and a stream without the keep-alive lost 3 to 5 % (DEV-1695).
 
 ### What it does not test
 Over BLE the tests run the driver's own streaming parser, the one the PC and MATLAB use. Over Classic
@@ -112,9 +143,16 @@ since Android uses those unchanged.
      Consensys.
    - **SD card in, and off the dock and USB,** for `midStreamSet`, `inStream` and `connectReady`.
      Docked, or with USB plugged into a Shimmer3R, the firmware ACKs a start of SD logging and then
-     ignores it (LogAndStream v1.01.002 on Shimmer3, v1.01.004 on Shimmer3R). The API still shows
-     the unit logging, so these scenarios fail at once, saying the unit is docked or on USB, rather
-     than pass without logging anything.
+     ignores it (LogAndStream v1.01.002 on Shimmer3, v1.01.004 on Shimmer3R), and the API still
+     shows the unit logging. That includes the released Shimmer3 v1.01.014 and Shimmer3R v1.01.030,
+     which build DEV-1431's NACK out. Firmware with the host opt-in (DEV-1701: Shimmer3 from
+     v1.01.015, Shimmer3R from v1.01.031) refuses the start instead, and the API shows the unit
+     not logging, but only on a connection that opted in (`SET_FEATURE` `FEATURE_LOG_START_NACK`).
+     The driver's connect sequence opts in from Java API 0.11.14_beta; with an older driver such
+     firmware still ACKs the start.
+     Neither logs anything, so these scenarios fail at once, saying the unit is docked or on USB,
+     rather than pass without logging anything or fail on the refusal. None of the scenarios sends
+     a start the unit will refuse: the unit tests (`AAPI_00012`) cover the refusal.
    - **Lying still** during `streamRest`.
 4. **List the units:** copy `rig-android.example.json` to `rig-android.json` and fill in each name,
    MAC, `type` (`Shimmer3` or `Shimmer3R`) and `transports` (`["classic"]`, `["ble"]` or both;
@@ -123,6 +161,24 @@ since Android uses those unchanged.
    ```powershell
    adb shell dumpsys bluetooth_manager | Select-String -Context 0,6 'Bonded devices'
    ```
+   - **`accelToleranceMs2`** (optional) is how far from 9.81 m/s² that unit's accel may read at rest
+     in `streamRest`. The default is 1.0, and the script accepts up to 3. It is for a Shimmer3 with no
+     calibration of its own, or one still holding the pre-2025 default record (DEV-1521), as in the
+     Java HIL (Shimmer-Java-Android-API's `tools/hil/README.md` gives the datasheet arithmetic):
+     ```json
+     { "name": "s3-be69", "mac": "D8:47:8F:04:BE:69", "type": "Shimmer3", "transports": ["classic"], "accelToleranceMs2": 2.0 }
+     ```
+     A `-Report` run names every unit above 1.0 in the commit status.
+   - **`knownClassicLoss`** (optional) names the Jira issue that unit's packet loss over Classic
+     belongs to, as `"knownClassicLoss": "DEV-1695"`. Loss above the limit is then reported under
+     that issue, in the result's Detail and in the report's `knownIssues`, and does not fail the
+     run. It applies to that unit over Classic only; over BLE the unit is still held to the limit,
+     and every other check still applies. Most units need none. Since the streaming keep-alive
+     (DEV-1695) an RN4678 Shimmer3 loses nothing over Classic to a phone, as an RN42 unit and a
+     Shimmer3R lose nothing. It is for a Shimmer3 whose RN4678 is on radio firmware V1.00.5, which
+     still loses packets over Classic until the unit's firmware groups its samples (DEV-1695). The
+     commit status counts these passes ("with known loss"). Don't set it on a unit to get past a
+     loss that has no ticket.
 5. **Credentials for GitHub Packages,** where the driver comes from. Either set `gpr.usr` and
    `gpr.key` in `%USERPROFILE%\.gradle\gradle.properties`, or let the script use your `gh` login
    after granting it the packages scope once:

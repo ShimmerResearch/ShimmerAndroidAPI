@@ -21,6 +21,7 @@ import com.shimmerresearch.driver.Configuration;
 import com.shimmerresearch.driver.FormatCluster;
 import com.shimmerresearch.driver.ObjectCluster;
 import com.shimmerresearch.driver.ShimmerDevice;
+import com.shimmerresearch.driver.ShimmerObject;
 import com.shimmerresearch.driverUtilities.AssembleShimmerConfig;
 import com.shimmerresearch.driverUtilities.ShimmerVerDetails;
 
@@ -74,6 +75,16 @@ final class ShimmerSession implements AutoCloseable {
 	private volatile double fullyInitialisedAtMs = Double.NaN;
 	private volatile BT_STATE readyMessageState;
 	private volatile int queuedAtReadyState = -1;
+
+	/**
+	 * How many more times a BLE connect that the API reports as failed is tried. Android ends a BLE
+	 * connect now and then with a general error (GATT status 133) whatever the peripheral, and apps
+	 * try again; the API itself reports Connection Failed and leaves that to the app. Classic is not
+	 * retried.
+	 */
+	static final int BLE_CONNECT_RETRIES = 2;
+	/** Every BLE connect this session tried again, for the report. */
+	private final List<String> connectRetries = new ArrayList<>();
 
 	ShimmerSession(Context context, String mac, String transport, String deviceType) throws Exception {
 		this.mac = mac;
@@ -293,6 +304,24 @@ final class ShimmerSession implements AutoCloseable {
 	 * is logging to its SD card. It records when the unit was first reported ready (readyEarlyMs()).
 	 */
 	boolean connect(long timeoutMs, final BT_STATE... readyStates) throws InterruptedException {
+		boolean ready = connectOnce(timeoutMs, readyStates);
+		for (int retry = 1; !ready && retry <= BLE_CONNECT_RETRIES && "ble".equals(transport)
+				&& state() == BT_STATE.CONNECTION_FAILED; retry++) {
+			String note = String.format(Locale.ROOT, "%.3f s: BLE connect failed, retry %d of %d", nowMs() / 1000.0, retry, BLE_CONNECT_RETRIES);
+			connectRetries.add(note);
+			event(note);
+			Thread.sleep(2000);
+			ready = connectOnce(timeoutMs, readyStates);
+		}
+		return ready;
+	}
+
+	/** The BLE connects this session tried again (BLE_CONNECT_RETRIES). */
+	List<String> connectRetries() {
+		return connectRetries;
+	}
+
+	private boolean connectOnce(long timeoutMs, final BT_STATE... readyStates) throws InterruptedException {
 		final java.util.List<BT_STATE> accepted = java.util.Arrays.asList(readyStates);
 		readyMessageAtMs = Double.NaN;
 		readyStateAtMs = Double.NaN;
@@ -304,7 +333,18 @@ final class ShimmerSession implements AutoCloseable {
 				ble ? ShimmerBluetoothManagerAndroid.BT_TYPE.BLE : ShimmerBluetoothManagerAndroid.BT_TYPE.BT_CLASSIC))) {
 			return false;
 		}
+		// Over BLE a connect the API gives up on shows as CONNECTION_FAILED; stop waiting then. The
+		// state can still read CONNECTION_FAILED from the attempt before, so it must change first.
+		final boolean[] moved = {false};
+		final boolean[] failed = {false};
 		boolean ready = waitFor(() -> {
+			BT_STATE s = state();
+			if (s != BT_STATE.CONNECTION_FAILED) {
+				moved[0] = true;
+			} else if (ble && moved[0]) {
+				failed[0] = true;
+				return true;
+			}
 			ShimmerBluetooth d = device();
 			if (d != null && isReady(d.getBluetoothRadioState()) && Double.isNaN(readyStateAtMs)) {
 				readyStateAtMs = nowMs();
@@ -312,8 +352,10 @@ final class ShimmerSession implements AutoCloseable {
 				event("state first shows " + d.getBluetoothRadioState() + " with " + queuedAtReadyState + " instructions queued");
 			}
 			return d != null && d.isInitialised() && accepted.contains(d.getBluetoothRadioState());
-		}, timeoutMs);
-		if (!ready) {
+		}, timeoutMs) && !failed[0];
+		if (failed[0]) {
+			event("connect over ble failed (state " + state() + ")");
+		} else if (!ready) {
 			// The connect call returned, so nothing else dumps the threads: a stalled connect sequence
 			// (such as the DEV-1198 lock-order deadlock) shows here
 			event("connect did not finish within " + timeoutMs + " ms (state " + state() + "); thread dump follows");
@@ -378,7 +420,10 @@ final class ShimmerSession implements AutoCloseable {
 	 * Why the unit will not log to its SD card, or null if nothing says it won't. Docked, or on USB
 	 * (Shimmer3R), the firmware ACKs a start of logging and then ignores it (LogAndStream v1.01.002 on
 	 * Shimmer3, v1.01.004 on Shimmer3R). The driver marks the unit logging on that ACK, so the API's
-	 * state shows logging with nothing logged. Taken from the status the connect read.
+	 * state shows logging with nothing logged. Firmware built with DEV-1431's NACK on refuses the
+	 * start instead, and the API leaves the unit not logging. The released Shimmer3 v1.01.014 and
+	 * Shimmer3R v1.01.030 build that NACK out, so they ACK. Either way nothing is logged, so the
+	 * scenarios that need a log still check this first. Taken from the status the connect read.
 	 */
 	String whyCannotLog() {
 		ShimmerBluetooth d = device();
@@ -435,6 +480,44 @@ final class ShimmerSession implements AutoCloseable {
 				done ? "finished" : "timed out", configureResult != null ? configureResult : "no progress report",
 				rateOnDevice(), queuedInstructions()));
 		return done && (configureResult == null || configureResult == BluetoothProgressReportPerDevice.OperationState.SUCCESS);
+	}
+
+	/**
+	 * Writes configuration byte 232, the event channel (button mode, log triggers, TTL input), the
+	 * way the customer note tells apps to: a clone, setButtonLogMode, AssembleShimmerConfig, then
+	 * configureShimmer. Done once the queue is empty and the unit is back in CONNECTED.
+	 */
+	boolean configureButtonLogMode(int raw, long timeoutMs) throws InterruptedException {
+		ShimmerDevice original = manager.getShimmer(mac);
+		if (!(original instanceof ShimmerObject)) {
+			event("configure byte 232: the API no longer has the unit (connection lost; last state " + lastState + ")");
+			return false;
+		}
+		ShimmerObject clone = (ShimmerObject) original.deepClone();
+		clone.setButtonLogMode(raw);
+		AssembleShimmerConfig.generateSingleShimmerConfig(clone, Configuration.COMMUNICATION_TYPE.BLUETOOTH);
+		configureResult = null;
+		final int stateMessagesBefore = stateMessages;
+		if (!call(String.format(Locale.ROOT, "configure byte 232 = 0x%02X", raw), 10000, () -> manager.configureShimmer(clone))) {
+			return false;
+		}
+		boolean done = waitFor(() -> state() == BT_STATE.CONNECTED
+				&& queuedInstructions() == 0
+				&& (configureResult != null || stateMessages > stateMessagesBefore),
+				timeoutMs);
+		event(String.format(Locale.ROOT, "configure byte 232 %s (%s), %d instructions queued",
+				done ? "finished" : "timed out", configureResult != null ? configureResult : "no progress report", queuedInstructions()));
+		return done && (configureResult == null || configureResult == BluetoothProgressReportPerDevice.OperationState.SUCCESS);
+	}
+
+	/**
+	 * The byte a configuration write puts at 232 for raw on this unit: the driver corrects it for the
+	 * board first (SR48-6-0 has no press recording or TTL input), as the firmware would.
+	 */
+	int buttonLogModeWritten(int raw) {
+		ShimmerObject scratch = (ShimmerObject) requireDevice().deepClone();
+		scratch.setButtonLogMode(raw);
+		return scratch.getButtonLogModeCorrected();
 	}
 
 	void startRecording() {

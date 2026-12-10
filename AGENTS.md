@@ -23,6 +23,15 @@ the parser below, what lives here is Android-specific: radio/transport drivers
 `readBattery()` and `readStatusLogAndStream()` are overridden too: while streaming they write the
 command straight to the socket instead of queueing it.
 
+**While streaming, `Shimmer` writes to the unit every 2 s (DEV-1695).** Android puts a Classic link
+into sniff mode once the phone has written nothing for 5 s, and incoming data does not count. An
+RN4678 then holds the unit's data for up to about 0.9 s, and samples are lost. The keep-alive is
+`DUMMY_COMMAND` (0xB5) where the firmware swallows it silently: Shimmer3 LogAndStream v1.00.013 and
+later, Shimmer3R v1.00.046 and later. Earlier LogAndStream firmware ACKs 0xB5, so it gets
+`GET_STATUS_COMMAND` instead, the way `readStatusLogAndStream()` sends it. `isNowStreaming()` starts
+it; the stream stopping, `stop()` and a lost connection stop it. `setStreamingKeepAlivePeriodMs()`
+changes the period, or turns it off with 0.
+
 So a driver fix to parsing, CRC or ACK handling **never reaches `Shimmer`, even after a republish
 and pin bump** (below). Check every such fix against `Shimmer.java` and expect to port it by hand:
 DEV-1147's driver fix (ShimmerResearch/Shimmer-Java-Android-API#319) had to be ported as DEV-1148
@@ -60,6 +69,23 @@ what a release would: Release Java API (Shimmer-Java-Android-API's `release.yml`
 `update-android`) opens a PR here on a `driver_<version>` branch. The PR checklist covers the
 steps that stay manual: porting parser fixes, the Android HIL at master's new commit, and Release
 Android API.
+
+## Releasing
+
+**Release Android API** (`release.yml`) releases `master`. It refuses to build a commit that has no
+passing `android-hil (driver X)` status for the driver it builds against. `hil_waiver`, a Jira key
+recorded in the release notes, skips the check; it is the user's decision. So:
+
+1. If the driver changed, release the Java API first, and merge the driver-bump PR it opens here
+   with any parser fixes ported to `Shimmer.java` (above).
+2. On the bench, at master's new commit, run `tools/hil/run-android-hil.ps1 -Report`. See "Before
+   every Android release" in `tools/hil/README.md` for what it needs: the phone, a Shimmer3 and a
+   Shimmer3R, over Classic and BLE.
+3. Run **Release Android API** on `master`, leaving `driver_version` blank for the newest Java API
+   release, which is also what the HIL picks.
+
+Any merge after step 2, docs or test code included, moves `master` to a commit with no result, so
+run the HIL again.
 
 ## Build
 
@@ -138,6 +164,10 @@ Android API workflow; it dry-runs on any PR that changes it. `release-shimmercap
 same for the ShimmerCapture app (`shimmerServiceExample`): a signed APK, a GitHub pre-release and a
 draft Google Play release. Its version comes from that module's `build.gradle`, so each release
 starts with an uprev PR; `shimmerServiceExample/RELEASING.md` is the step-by-step guide.
+ShimmerCapture's release build runs R8 (DEV-1426): all `com.shimmerresearch` code is kept as it
+is, because it relies on serialization and reflection, and only the third-party libraries are
+shrunk and obfuscated. Anything new found by name needs a rule in its `proguard-rules.pro`, and the
+debug build, which R8 never touches, does not show what it breaks.
 
 ## Modules
 

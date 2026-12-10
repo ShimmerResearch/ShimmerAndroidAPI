@@ -689,6 +689,7 @@ public class Shimmer extends ShimmerBluetooth{
 	 * Stop all threads
 	 */
 	public void stop() {
+		stopPingTask();
 		if (mTimerReadStatus!=null) {
 			mTimerReadStatus.cancel();
 			mTimerReadStatus.purge();
@@ -857,6 +858,47 @@ public class Shimmer extends ShimmerBluetooth{
 			 */
 
 		}
+		//Data packet followed by a NACK: a command refused while streaming, e.g. a SET
+		//blocked because the device is sensing, or a log start it cannot carry out
+		//(DEV-1431). Ported from the driver's processPacket(): this parser had no NACK
+		//branch, so the NACK was thrown away with the packet before it, and the ACK
+		//timer then took START_LOGGING_ONLY_COMMAND for started.
+		else if(bufferTemp[0]==DATA_PACKET
+				&& bufferTemp[getPacketSizeWithCrc()+1]==NACK_COMMAND_PROCESSED){
+
+			//With a link CRC on, the NACK is followed by its own CRC, as a bare ACK
+			//is, rather than by the next packet
+			if(!isBareNackCrcSoFar(allBytes)){
+				printLogDataForDebugging("0xFE after a data packet is not a NACK: its CRC does not match");
+				discardFirstBufferByte(); //throw the first byte away
+				return;
+			}
+			int bareNackEnd = getPacketSizeWithCrc()+2+mBtCommsCrcModeCurrent.getNumCrcBytes();
+			if(allBytes.length<bareNackEnd){
+				return; //wait for the rest of the NACK's CRC
+			}
+
+			//Firstly handle the data packet. If its CRC fails, only the packet is
+			//dropped: the NACK's own CRC has already checked out.
+			if(mBtCommsCrcModeCurrent==BT_CRC_MODE.OFF || checkCrc(bufferTemp, getPacketSize()+1)){
+				processDataPacket(bufferTemp);
+			}
+			else {
+				printLogDataForDebugging("CRC error in the data packet before a NACK, packet discarded");
+			}
+			clearSingleDataPacketFromBuffers(bufferTemp, bareNackEnd); //clear the packet, the NACK and its CRC
+
+			//Then fail the command in flight, as the driver does: the refused
+			//instruction is retired, and a refused log start leaves the device not
+			//logging (eventLogStartRefused). With no command in flight a NACK has
+			//nothing to refuse.
+			if(mWaitForAck){
+				processNackFromCommand();
+			}
+			else {
+				printLogDataForDebugging("NACK received while streaming with no command awaiting a reply - ignored");
+			}
+		}
 		//TODO: ACK in bufferTemp[0] not handled
 		//else if
 		else {
@@ -881,6 +923,28 @@ public class Shimmer extends ShimmerBluetooth{
 		}
 		for(int i=0;i<numCrcBytesReceived;i++){
 			if(allBytes[crcStart+i]!=BARE_ACK_CRC[i]){
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** The same for a NACK, the refusal of a command: the CRC of 0xFE is C5 56. */
+	private static final byte[] BARE_NACK_CRC = ShimmerCrc.shimmerUartCrcCalc(new byte[] {NACK_COMMAND_PROCESSED}, 1);
+
+	/**
+	 * Whether the bytes received so far after the NACK that follows a data packet
+	 * agree with the CRC on a bare NACK, none of it having arrived counting as
+	 * agreeing. With no link CRC there is nothing to check: a data packet can
+	 * only be followed by another packet's 0x00, an ACK or a NACK.
+	 *
+	 * @param allBytes the contents of mByteArrayOutputStream
+	 */
+	private boolean isBareNackCrcSoFar(byte[] allBytes) {
+		int crcStart = getPacketSizeWithCrc()+2;
+		int numCrcBytesReceived = Math.min(allBytes.length-crcStart, mBtCommsCrcModeCurrent.getNumCrcBytes());
+		for(int i=0;i<numCrcBytesReceived;i++){
+			if(allBytes[crcStart+i]!=BARE_NACK_CRC[i]){
 				return false;
 			}
 		}
@@ -1146,6 +1210,70 @@ public class Shimmer extends ShimmerBluetooth{
 		return true;
 	}
 
+	/**
+	 * Handles a NACK at the very start of the buffer, with no data packet before
+	 * it: the queued command in flight refused (DEV-1431). It arrives there for the
+	 * reasons an ACK does (see processAckAtStartOfBuffer()). readBattery() and
+	 * readStatusLogAndStream() write their reads straight to the socket, and the
+	 * firmware queues its replies in order at whatever packet boundary it reaches
+	 * (log-and-stream-common docs/SHIMMER3_BT_COMMUNICATION_PROTOCOL.md section
+	 * 6.3), so a refused log start's NACK can come straight after a read's reply.
+	 * The unit's data packets are also paused for about 100 ms after
+	 * STOP_LOGGING_ONLY_COMMAND (DEV-1291). processPacket() only looks for a NACK
+	 * after a data packet, so it threw this one away. The ACK timer then took
+	 * START_LOGGING_ONLY_COMMAND for started, the false success DEV-1431 is
+	 * about.
+	 * <p>
+	 * It is taken only while a queued command waits for its ACK, and only when the
+	 * bytes after it are a bare NACK's: with a link CRC, its CRC (C5, or C5 56);
+	 * without one, a data packet and then the start of the next frame, as for a
+	 * bare ACK. A 0xFE data byte the parser resyncs onto is therefore not taken
+	 * for one.
+	 *
+	 * @return true while the bytes at the start of the buffer are taken, or may
+	 *         still turn out to be such a NACK
+	 */
+	private boolean processNackAtStartOfBuffer() {
+		if(!mWaitForAck){
+			return false;
+		}
+		byte[] allBytes = mByteArrayOutputStream.toByteArray();
+		if(allBytes.length==0 || allBytes[0]!=NACK_COMMAND_PROCESSED){
+			return false;
+		}
+		int numCrcBytes = mBtCommsCrcModeCurrent.getNumCrcBytes();
+		if(mBtCommsCrcModeCurrent!=BT_CRC_MODE.OFF){
+			for(int i=1;i<allBytes.length && i<=numCrcBytes;i++){
+				if(allBytes[i]!=BARE_NACK_CRC[i-1]){
+					return false;
+				}
+			}
+			if(allBytes.length<1+numCrcBytes){
+				return true; //wait for the rest of the NACK's CRC
+			}
+		}
+		else {
+			if(allBytes.length==1){
+				return true; //wait for what follows the NACK
+			}
+			int nextFrameIndex = 1+getPacketSizeWithCrc()+1;
+			if(allBytes[1]!=DATA_PACKET){
+				return false;
+			}
+			if(allBytes.length<=nextFrameIndex){
+				return true; //wait for the data packet after the NACK, and the start of the frame after that
+			}
+			if(allBytes[nextFrameIndex]!=DATA_PACKET && allBytes[nextFrameIndex]!=ACK_COMMAND_PROCESSED
+					&& allBytes[nextFrameIndex]!=NACK_COMMAND_PROCESSED){
+				return false;
+			}
+		}
+		printLogDataForDebugging("NACK RECEIVED IN STREAM, with no data packet before it");
+		clearSingleDataPacketFromBuffers(allBytes, 1+numCrcBytes); //clear the NACK and its CRC
+		processNackFromCommand();
+		return true;
+	}
+
 
 	@Override
 	protected void processWhileStreaming() {
@@ -1172,9 +1300,9 @@ public class Shimmer extends ShimmerBluetooth{
 
 		while(true){
 			int size = mByteArrayOutputStream.size();
-			if(processAckAtStartOfBuffer()){
+			if(processAckAtStartOfBuffer() || processNackAtStartOfBuffer()){
 				if(size == mByteArrayOutputStream.size()){
-					break; //wait for the rest of the ACK's frame
+					break; //wait for the rest of the ACK's or NACK's frame
 				}
 				continue;
 			}
@@ -1254,6 +1382,7 @@ public class Shimmer extends ShimmerBluetooth{
 	 * Indicate that the connection was lost and notify the UI Activity.
 	 */
 	protected void connectionLost() {
+		stopPingTask();
 		if (mIOThread != null) {
 			mIOThread.stop = true;
 			mIOThread = null;
@@ -1619,7 +1748,8 @@ public class Shimmer extends ShimmerBluetooth{
 				new ObjectCluster(mShimmerUserAssignedName, getBluetoothAddress(), mBluetoothRadioState));
 		//TODO: Delete this...
 		//mHandler.obtainMessage(ShimmerBluetooth.MSG_IDENTIFIER_STATE_CHANGE, MSG_STATE_STREAMING, -1, new ObjectCluster(mShimmerUserAssignedName,getBluetoothAddress(),mBluetoothRadioState)).sendToTarget();
-		
+
+		startPingTask(); //keep Android from putting the link into sniff mode (DEV-1695)
 	}
 
 	/*
@@ -2135,60 +2265,172 @@ public class Shimmer extends ShimmerBluetooth{
 		//sendMsgToHandlerListTarget(ShimmerBluetooth.MSG_IDENTIFIER_STATE_CHANGE, obj);
 	}
 
+	/*
+	 * Streaming keep-alive (DEV-1695).
+	 *
+	 * Android puts a Bluetooth Classic link into sniff mode once the phone has
+	 * written nothing to it for 5 s (a 495 ms sniff interval on the phones tested).
+	 * Data arriving from the unit does not count, so a stream sniffs about every
+	 * 5.5 s. The RN4678 accepts sniff and holds its data for up to about 0.9 s each
+	 * time, and the unit loses samples while it does. A small write every 2 s keeps
+	 * the link active. The RN42 refuses sniff, so it needs none, but a write costs
+	 * it nothing either.
+	 *
+	 * The keep-alive is deliberately not limited to the RN4678. The cause is the
+	 * phone's link policy, so any radio that accepts sniff is exposed, and a unit
+	 * whose radio could not be identified would otherwise lose samples with no
+	 * error.
+	 *
+	 * It runs on LogAndStream firmware only. BtStream gets none, so an RN4678 unit
+	 * on BtStream can still lose samples to sniff: which command BtStream would
+	 * take silently while streaming has not been checked.
+	 */
+
+	/** The default streaming keep-alive period: under half the phone's 5 s idle time */
+	public static final long DEFAULT_STREAMING_KEEP_ALIVE_PERIOD_MS = 2000;
+
+	/**
+	 * DUMMY_COMMAND. Shimmer3 LogAndStream v1.00.013 and later, and Shimmer3R
+	 * v1.00.046 and later, consume it with no reply and no side effect. Earlier
+	 * firmware ACKs it, and a stray ACK while streaming completes whatever SET
+	 * command is in flight, so it goes only to firmware that consumes it.
+	 */
 	private static final byte PING_BYTE = (byte) 0xB5;
+
+	private volatile long mStreamingKeepAlivePeriodMs = DEFAULT_STREAMING_KEEP_ALIVE_PERIOD_MS;
+	/** An array, so that deepClone() can still serialise this */
+	private final Object mPingLock = new Object[0];
 	private transient java.util.concurrent.ScheduledExecutorService pingExec;
 	private transient java.util.concurrent.ScheduledFuture<?> pingTask;
 
-	public void startPingTask() {
-		if (pingExec != null && !pingExec.isShutdown()) return;
-
-		pingExec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-			Thread t = new Thread(r, "ShimmerPing");
-			t.setDaemon(true);
-			android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
-			return t;
-		});
-
-		// schedule every 2 seconds
-		pingTask = pingExec.scheduleWithFixedDelay(() -> {
-			try {
-				if (mIsStreaming)
-				{
-					write(new byte[]{PING_BYTE});
-				} else {
-					stopPingTask();
-				}
-			} catch (Throwable e) {
-				// If device disconnects, stop pings
+	/**
+	 * Sets how often the streaming keep-alive writes to the unit, to keep Android
+	 * from putting the Bluetooth Classic link into sniff mode. Applies from the
+	 * next stream, or straight away while streaming.
+	 *
+	 * @param periodMs the period in ms, or 0 to turn the keep-alive off. Android's
+	 *            idle time is 5 s, so a period of 5000 ms or more lets the link
+	 *            sniff anyway.
+	 */
+	public void setStreamingKeepAlivePeriodMs(long periodMs) {
+		if (periodMs < 0) {
+			throw new IllegalArgumentException("keep-alive period " + periodMs + " ms: use 0 to turn it off");
+		}
+		mStreamingKeepAlivePeriodMs = periodMs;
+		synchronized (mPingLock) {
+			if (pingExec != null) {
 				stopPingTask();
+				startPingTask();
 			}
-		}, 2, 2, java.util.concurrent.TimeUnit.SECONDS);
-	}
-
-	public void stopPingTask() {
-		if (pingTask != null) pingTask.cancel(true);
-		if (pingExec != null) {
-			pingExec.shutdownNow();
-			pingExec = null;
 		}
 	}
 
+	/** @return the streaming keep-alive period in ms, 0 if it is off */
+	public long getStreamingKeepAlivePeriodMs() {
+		return mStreamingKeepAlivePeriodMs;
+	}
 
-	@Override
-	public void startStreaming() throws ShimmerException {
-		super.startStreaming();
-		if (getHardwareVersion()== ShimmerVerDetails.HW_ID.SHIMMER_3R
-				&& isThisVerCompatibleWith(ShimmerVerDetails.FW_ID.LOGANDSTREAM, 1, 0, 46)) {
-			startPingTask();
+	/** Whether this unit's firmware consumes DUMMY_COMMAND without replying */
+	protected boolean isSupportedSilentDummyCommand() {
+		return (getHardwareVersion() == ShimmerVerDetails.HW_ID.SHIMMER_3R
+					&& isThisVerCompatibleWith(ShimmerVerDetails.FW_ID.LOGANDSTREAM, 1, 0, 46))
+				|| (getHardwareVersion() == ShimmerVerDetails.HW_ID.SHIMMER_3
+					&& isThisVerCompatibleWith(ShimmerVerDetails.FW_ID.LOGANDSTREAM, 1, 0, 13));
+	}
+
+	/**
+	 * Starts the streaming keep-alive, if it is on and this unit has one. It runs
+	 * until the stream stops or the connection does. Streaming starting calls it,
+	 * through isNowStreaming().
+	 */
+	public void startPingTask() {
+		long periodMs = mStreamingKeepAlivePeriodMs;
+		if (periodMs <= 0 || getFirmwareIdentifier() != ShimmerVerDetails.FW_ID.LOGANDSTREAM) {
+			return;
+		}
+		synchronized (mPingLock) {
+			if (pingExec != null) {
+				return;
+			}
+			pingExec = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+				// setThreadPriority(int) sets the calling thread's priority, so it is called on
+				// the ping thread itself. Called here in the factory, it raised whichever thread
+				// started the keep-alive: the IO thread, from isNowStreaming().
+				Thread t = new Thread(() -> {
+					android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+					r.run();
+				}, "ShimmerPing");
+				t.setDaemon(true);
+				return t;
+			});
+			pingTask = pingExec.scheduleWithFixedDelay(this::streamingKeepAliveTick,
+					periodMs, periodMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+		}
+	}
+
+	/** @return whether the streaming keep-alive is running */
+	protected boolean isPingTaskRunning() {
+		synchronized (mPingLock) {
+			return pingExec != null;
+		}
+	}
+
+	/** Stops the streaming keep-alive. A write already under way finishes. */
+	public void stopPingTask() {
+		synchronized (mPingLock) {
+			if (pingTask != null) {
+				pingTask.cancel(false);
+				pingTask = null;
+			}
+			if (pingExec != null) {
+				pingExec.shutdown();
+				pingExec = null;
+			}
+		}
+	}
+
+	/**
+	 * One write of the streaming keep-alive: DUMMY_COMMAND where the firmware
+	 * consumes it silently, otherwise GET_STATUS_COMMAND, as
+	 * readStatusLogAndStream() sends it while streaming.
+	 */
+	protected void streamingKeepAliveTick() {
+		try {
+			if (!isStreaming() || getFirmwareIdentifier() != ShimmerVerDetails.FW_ID.LOGANDSTREAM) {
+				stopPingTask();
+				return;
+			}
+			if (isSupportedSilentDummyCommand()) {
+				writeBytes(new byte[]{PING_BYTE});
+			}
+			else if (isSupportedInStreamCmds()) {
+				// A queued command in flight has just written to the link, and its
+				// reply is easier to follow with nothing else on the way back
+				if (mWaitForAck || mWaitForResponse) {
+					return;
+				}
+				// One GET_STATUS reply awaited at a time. A late one still parses after
+				// a data packet, where every in-stream response does.
+				synchronized (mUnqueuedRepliesAwaited) {
+					if (!mUnqueuedRepliesAwaited.contains(STATUS_RESPONSE)) {
+						mUnqueuedRepliesAwaited.add(STATUS_RESPONSE);
+					}
+				}
+				writeBytes(new byte[]{GET_STATUS_COMMAND});
+			}
+			else {
+				stopPingTask();
+			}
+		} catch (Throwable e) {
+			// A disconnect mid-write: the stream is over
+			Log.d(mClassName, "Streaming keep-alive stopped: " + e);
+			stopPingTask();
 		}
 	}
 
 	@Override
 	public void stopStreaming(){
+		stopPingTask();
 		super.stopStreaming();
-		if (getHardwareVersion()== ShimmerVerDetails.HW_ID.SHIMMER_3R
-		&& isThisVerCompatibleWith(ShimmerVerDetails.FW_ID.LOGANDSTREAM, 1, 0, 46)) {
-			stopPingTask();
-		}
 	}
 }

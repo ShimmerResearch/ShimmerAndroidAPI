@@ -15,6 +15,7 @@ import androidx.test.rule.GrantPermissionRule;
 import com.shimmerresearch.bluetooth.ShimmerBluetooth;
 import com.shimmerresearch.bluetooth.ShimmerBluetooth.BT_CRC_MODE;
 import com.shimmerresearch.bluetooth.ShimmerBluetooth.BT_STATE;
+import com.shimmerresearch.driver.shimmer2r3.ButtonLogMode;
 
 import org.junit.After;
 import org.junit.Assert;
@@ -44,7 +45,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *   seconds         stream_rest duration, default 30
  *   cycles          mid_stream_set / reconnect_loop / in_stream repetitions, default 3 / 5 / 3
  *   crc             link CRC to ask for: off, 1 or 2 (default 2; the driver may settle on less)
- *   maxLossPercent  default 1.0
+ *   maxLossPercent  default 0.5
+ *   knownClassicLoss  a Jira key: over Classic, loss above the limit is reported under it, not failed
  *   queueStressSeconds  how long queue_stress queues reads, default 60
  *   accelTolerance  m/s^2 either side of 9.81 at rest, default 1.0
  * </pre>
@@ -71,6 +73,8 @@ public class HilScenariosTest {
 	private Context context;
 	private ShimmerSession session;
 	private HilReport report;
+	/** The Jira key a loss above the limit is reported under instead of failing, or empty */
+	private String knownLossIssue = "";
 
 	private String arg(String key, String fallback) {
 		String v = args.getString(key);
@@ -97,6 +101,8 @@ public class HilScenariosTest {
 		String transport = arg("transport", "classic");
 		assumeTrue("transport must be classic or ble, not " + transport, "classic".equals(transport) || "ble".equals(transport));
 		report = new HilReport(context, scenario, transport, mac, args);
+		// Only over Classic: the same unit over BLE is held to the limit.
+		knownLossIssue = "classic".equals(transport) ? arg("knownClassicLoss", "") : "";
 		session = new ShimmerSession(context, mac, transport, arg("type", "Shimmer3"));
 	}
 
@@ -108,6 +114,9 @@ public class HilScenariosTest {
 			}
 		} finally {
 			if (report != null) {
+				if (session != null) {
+					report.put("connectRetries", new org.json.JSONArray(session.connectRetries()));
+				}
 				report.write(session != null ? session.events() : new ArrayList<String>());
 			}
 		}
@@ -150,10 +159,25 @@ public class HilScenariosTest {
 		return configured;
 	}
 
+	/**
+	 * Fails a loss above the limit, unless the rig names a known issue for this unit's loss over
+	 * Classic. Then the loss is recorded in the report under that issue and the run goes on.
+	 */
+	private void checkLoss(double lossPercent, double maxLossPercent, String message) {
+		if (lossPercent <= maxLossPercent) {
+			return;
+		}
+		if (knownLossIssue.isEmpty()) {
+			report.check(false, message);
+		} else {
+			report.known(knownLossIssue, message);
+		}
+	}
+
 	private void checkStream(StreamAnalysis a, List<StreamAnalysis.Sample> samples, double stoppedAtMs,
 			double maxLossPercent, double deviceRateHz, String what) {
 		report.check(a.received > 0, what + ": no packets received");
-		report.check(a.lossPercent() <= maxLossPercent, String.format(Locale.ROOT,
+		checkLoss(a.lossPercent(), maxLossPercent, String.format(Locale.ROOT,
 				"%s: %.3f%% packets lost (%d of %d), limit %.2f%%", what, a.lossPercent(), a.missing,
 				a.received + a.missing, maxLossPercent));
 		report.check(a.nonIncreasing == 0, what + ": " + a.nonIncreasing + " timestamps did not increase");
@@ -206,7 +230,7 @@ public class HilScenariosTest {
 		begin("stream_rest");
 		double rate = arg("rate", 256.0);
 		int seconds = arg("seconds", 30);
-		double maxLoss = arg("maxLossPercent", 1.0);
+		double maxLoss = arg("maxLossPercent", 0.5);
 		double accelTolerance = arg("accelTolerance", 1.0);
 		if (connectAndConfigure(rate)) {
 			double deviceRate = session.rateOnDevice();
@@ -250,7 +274,7 @@ public class HilScenariosTest {
 		begin("mid_stream_set");
 		double rate = arg("rate", 256.0);
 		int cycles = arg("cycles", 3);
-		double maxLoss = arg("maxLossPercent", 1.0);
+		double maxLoss = arg("maxLossPercent", 0.5);
 		if (connectAndConfigure(rate) && checkCanLog()) {
 			ShimmerBluetooth d = session.device();
 			double deviceRate = d.getSamplingRateShimmer();
@@ -329,12 +353,12 @@ public class HilScenariosTest {
 			int elsewhere = a.missing - nearSd;
 			double elsewherePercent = 100.0 * elsewhere / Math.max(1, a.received + a.missing);
 			report.put("missingElsewhere", elsewhere);
-			report.check(elsewherePercent <= maxLoss, String.format(Locale.ROOT,
+			checkLoss(elsewherePercent, maxLoss, String.format(Locale.ROOT,
 					"stream: %.3f%% packets lost away from SD logging start/stop (%d), limit %.2f%%",
 					elsewherePercent, elsewhere, maxLoss));
 			report.check(a.received > 0, "stream: no packets received");
 			report.check(a.nonIncreasing == 0, "stream: " + a.nonIncreasing + " timestamps did not increase");
-			checkJumps(a, "stream");
+			checkJumpsAwayFrom(a, sdMoments, "stream");
 			checkTimeline(a, samples, stoppedAtMs, deviceRate, "stream");
 			int parserErrors = session.parserErrorsSince(marker);
 			report.put("parserErrors", parserErrors);
@@ -345,10 +369,22 @@ public class HilScenariosTest {
 	}
 
 	/** Reads sent after each SD logging stop in inStream, alternately battery and status */
-	private static final int READS_PER_BURST = 10;
+	private static final int READS_PER_ROUND = 4;
 
-	/** Between those reads: the unit pauses for about 100 ms, so two or three land in the pause */
-	private static final int READ_INTERVAL_MS = 40;
+	/**
+	 * From the stopSDLogging() call to the first read. The API sends the queued stop about 65 ms after
+	 * the call, and the unit then pauses its data packets for about 100 ms while it closes its file, so
+	 * this read reaches the unit after the stop and inside the pause. The firmware holds one command at
+	 * a time: a read that reaches it within about 15 ms before the stop is replaced by the stop and
+	 * never answered (DEV-1686).
+	 */
+	private static final int FIRST_READ_AFTER_STOP_MS = 100;
+
+	/**
+	 * Between the reads, so that each is answered before the next goes out, as with an app's own reads
+	 * (the API's timers read the status every 5 s and the battery every 60 s)
+	 */
+	private static final int READ_INTERVAL_MS = 200;
 
 	/** What the driver logs when a command gets no reply in time: "Command:	[0x95] GET_VBATT_COMMAND timeout" */
 	private static final String[] COMMAND_TIMEOUTS = {"_COMMAND timeout", "UNKNOWN timeout"};
@@ -357,8 +393,9 @@ public class HilScenariosTest {
 	 * In-stream replies while the unit pauses its data packets (DEV-1291). After STOP_LOGGING_ONLY the
 	 * unit sends no data packets for about 100 ms while it closes its SD file, and answers a command
 	 * sent then at once, with no data packet before the reply. Android's Classic parser threw such a
-	 * reply away. Each round starts SD logging, then stops it and reads the battery and the status
-	 * every 40 ms for 400 ms: Android writes those reads straight out, so some land in the pause. Then
+	 * reply away. Each round starts SD logging, then stops it and reads the battery and the status four
+	 * times, 200 ms apart: Android writes those reads straight out, and the first is timed to land in
+	 * the pause, after the stop command (see FIRST_READ_AFTER_STOP_MS). Then
 	 * each restart stops logging and starts it again back to back, so the queued START_LOGGING_ONLY goes
 	 * out in the pause and its bare ACK comes first. Every battery read must be answered, logging must
 	 * restart, and nothing may log a parser error or a command timeout. Needs an SD card in the unit,
@@ -369,7 +406,7 @@ public class HilScenariosTest {
 		begin("in_stream");
 		double rate = arg("rate", 256.0);
 		int cycles = arg("cycles", 3);
-		double maxLoss = arg("maxLossPercent", 1.0);
+		double maxLoss = arg("maxLossPercent", 0.5);
 		if (connectAndConfigure(rate) && checkCanLog()) {
 			double deviceRate = session.rateOnDevice();
 			checkRate(deviceRate, "stream");
@@ -393,9 +430,11 @@ public class HilScenariosTest {
 				Thread.sleep(1000);
 				sdMoments.add(session.nowMs());
 				report.check(session.stopSdLogging(), what + ": stopSDLogging did not complete (see the events)");
-				for (int k = 0; k < READS_PER_BURST && session.hung == null; k++) {
+				Thread.sleep(FIRST_READ_AFTER_STOP_MS);
+				// The read that lands in the pause is a battery read in one round and a status read in the next
+				for (int k = 0; k < READS_PER_ROUND && session.hung == null; k++) {
 					readMoments.add(session.nowMs());
-					if (k % 2 == 0) {
+					if ((i + k) % 2 == 1) {
 						batteryReads += session.readBattery() ? 1 : 0;
 					} else {
 						statusReads += session.readStatus() ? 1 : 0;
@@ -464,7 +503,7 @@ public class HilScenariosTest {
 			int elsewhere = a.missing - attributed[0] - attributed[1];
 			double elsewherePercent = 100.0 * elsewhere / Math.max(1, a.received + a.missing);
 			report.put("missingElsewhere", elsewhere);
-			report.check(elsewherePercent <= maxLoss, String.format(Locale.ROOT,
+			checkLoss(elsewherePercent, maxLoss, String.format(Locale.ROOT,
 					"stream: %.3f%% packets lost away from SD logging start/stop and the reads (%d), limit %.2f%%",
 					elsewherePercent, elsewhere, maxLoss));
 			report.check(a.received > 0, "stream: no packets received");
@@ -649,7 +688,7 @@ public class HilScenariosTest {
 	@Test
 	public void samplingRates() throws Exception {
 		begin("sampling_rates");
-		double maxLoss = arg("maxLossPercent", 1.0);
+		double maxLoss = arg("maxLossPercent", 0.5);
 		long start = System.currentTimeMillis();
 		boolean connected = session.connect(30000);
 		report.put("connectMs", System.currentTimeMillis() - start);
@@ -839,13 +878,88 @@ public class HilScenariosTest {
 		finish();
 	}
 
+	/** buttonLogMode's settings: the two the customer note gives (DEV-1675) */
+	private static final int[][] BUTTON_LOG_MODES = {
+			// the button does nothing; only a host command starts logging (0x01)
+			{ButtonLogMode.BUTTON_MODE_DISABLED, ButtonLogMode.LOG_TRIGGERS_HOST},
+			// a double press starts and stops logging, every press recorded (0x04)
+			{ButtonLogMode.BUTTON_MODE_DOUBLE_PRESS_RECORDED, ButtonLogMode.LOG_TRIGGERS_HOST},
+	};
+
+	/**
+	 * Configuration byte 232, the event channel (DEV-1675). Writes each setting in BUTTON_LOG_MODES
+	 * the way the customer note says, then disconnects and connects again, so the byte checked is the
+	 * one the unit reads back from its own memory at connect; then writes the unit's own byte back and
+	 * checks that the same way. Firmware without the event channel (the connect's probe refused)
+	 * ignores the byte, so there is nothing to check: the report says so and the scenario passes. What
+	 * the button then does on the unit is checked by hand. No SD card is needed.
+	 */
+	@Test
+	public void buttonLogMode() throws Exception {
+		begin("button_log_mode");
+		boolean connected = session.connect(30000);
+		report.check(connected, "did not connect and initialise within 30 s (state " + session.state() + ")");
+		ShimmerBluetooth d = connected ? session.device() : null;
+		if (d != null) {
+			report.put("hardware", d.getHardwareVersionParsed());
+			report.put("firmware", d.getFirmwareVersionParsed());
+			Boolean supported = d.isEventChannelSupported();
+			report.put("eventChannel", String.valueOf(supported));
+			if (!Boolean.TRUE.equals(supported)) {
+				session.event("the firmware has no event channel (probe answered " + supported + "), so it ignores byte 232: nothing to check");
+			} else {
+				int own = d.getButtonLogMode();
+				report.put("ownByte232", String.format(Locale.ROOT, "0x%02X", own));
+				boolean ok = true;
+				for (int[] m : BUTTON_LOG_MODES) {
+					if (!ok || session.hung != null) {
+						break;
+					}
+					int raw = ButtonLogMode.encode(m[0], m[1], false);
+					ok = writeByte232AndReadBack(raw, session.buttonLogModeWritten(raw));
+				}
+				if (session.hung == null && session.device() != null) {
+					// A byte never set (0xFF) goes back as the 0 the firmware reads it as
+					writeByte232AndReadBack(own, session.buttonLogModeWritten(own));
+				} else {
+					report.check(false, String.format(Locale.ROOT, "the unit's own byte 232 (0x%02X) could not be written back", own));
+				}
+			}
+			report.check(session.disconnect(10000), "did not disconnect within 10 s");
+		}
+		finish();
+	}
+
+	/** Writes raw at byte 232, reconnects, and checks the unit read expected back from its own memory */
+	private boolean writeByte232AndReadBack(int raw, int expected) throws InterruptedException {
+		String what = String.format(Locale.ROOT, "byte 232 = 0x%02X", raw);
+		boolean configured = session.configureButtonLogMode(raw, 20000);
+		report.check(configured, what + ": the configuration did not complete within 20 s (state " + session.state() + ")");
+		if (!configured) {
+			return false;
+		}
+		report.check(session.disconnect(10000), what + ": did not disconnect within 10 s");
+		Thread.sleep(2000);
+		boolean reconnected = session.connect(30000);
+		report.check(reconnected, what + ": did not connect again within 30 s (state " + session.state() + ")");
+		ShimmerBluetooth d = reconnected ? session.device() : null;
+		if (d == null) {
+			return false;
+		}
+		int read = d.getButtonLogMode();
+		session.event(String.format(Locale.ROOT, "%s: read back 0x%02X (button mode %d, log triggers %d, TTL %b)",
+				what, read, d.getButtonMode(), d.getLogTriggers(), d.isTtlInputEnabled()));
+		report.check(read == expected, String.format(Locale.ROOT, "%s: the unit read back 0x%02X after reconnecting, expected 0x%02X", what, read, expected));
+		return read == expected;
+	}
+
 	/** Connect, stream briefly and disconnect, repeatedly: the reconnect path apps hit every day. */
 	@Test
 	public void reconnectLoop() throws Exception {
 		begin("reconnect_loop");
 		double rate = arg("rate", 256.0);
 		int cycles = arg("cycles", 5);
-		double maxLoss = arg("maxLossPercent", 1.0);
+		double maxLoss = arg("maxLossPercent", 0.5);
 		List<Long> connectTimes = new ArrayList<>();
 		for (int i = 1; i <= cycles; i++) {
 			String what = "cycle " + i;
