@@ -23,7 +23,7 @@ import com.shimmerresearch.driverUtilities.ShimmerVerObject;
  * <p>
  * No hardware.
  */
-public class AAPI_00010_EventChannelSettingsTest {
+public class AAPI_00014_EventChannelSettingsTest {
 
 	/** A Shimmer as the driver holds it, with no link: the probe's answer is set by hand */
 	private static class TestShimmer extends Shimmer {
