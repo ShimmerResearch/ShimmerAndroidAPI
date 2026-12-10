@@ -38,6 +38,8 @@
         android:id="@+id/disable_write_to_csv"></item>
     <item   android:title="Low Power Mode"
         android:id="@+id/low_power_mode"></item>
+    <item   android:title="Start/Stop and Event Markers"
+        android:id="@+id/event_channel_settings"></item>
     <item   android:title="Start Logging Shimmer SD"
         android:id="@+id/start_sd_logging"></item>
     <item   android:title="Stop Logging Shimmer SD"

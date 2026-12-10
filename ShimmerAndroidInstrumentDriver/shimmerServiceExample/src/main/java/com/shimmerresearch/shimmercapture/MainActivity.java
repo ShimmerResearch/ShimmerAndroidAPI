@@ -50,6 +50,9 @@ import android.view.View;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.TextView;
 import android.widget.Toast;
 import com.androidplot.xy.XYPlot;
@@ -62,6 +65,8 @@ import com.shimmerresearch.android.guiUtilities.supportfragments.DeviceConfigFra
 import com.shimmerresearch.android.guiUtilities.supportfragments.PlotFragment;
 import com.shimmerresearch.android.guiUtilities.supportfragments.SensorsEnabledFragment;
 import com.shimmerresearch.android.guiUtilities.supportfragments.DataSyncFragment;
+import com.shimmerresearch.android.guiUtilities.EventChannelSettings;
+import com.shimmerresearch.android.guiUtilities.EventChannelSettings.StartStop;
 import com.shimmerresearch.android.guiUtilities.ShimmerBluetoothDialog;
 import com.shimmerresearch.android.guiUtilities.ShimmerDialogConfigurations;
 import com.shimmerresearch.android.guiUtilities.supportfragments.SignalsToPlotFragment;
@@ -74,6 +79,7 @@ import com.shimmerresearch.driver.CallbackObject;
 import com.shimmerresearch.driver.Configuration;
 import com.shimmerresearch.driver.ObjectCluster;
 import com.shimmerresearch.driver.ShimmerDevice;
+import com.shimmerresearch.driver.ShimmerObject;
 import com.shimmerresearch.driverUtilities.AssembleShimmerConfig;
 import com.shimmerresearch.driverUtilities.HwDriverShimmerDeviceDetails;
 import com.shimmerresearch.driverUtilities.ShimmerVerDetails;
@@ -339,9 +345,14 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
         MenuItem item9 = menu.findItem(R.id.stop_sd_logging);
         MenuItem item10 = menu.findItem(R.id.device_info);
         MenuItem item11 = menu.findItem(R.id.privacy_policy);
+        MenuItem itemEventChannel = menu.findItem(R.id.event_channel_settings);
+        // Shown like the other items, before a device is selected; choosing it says why it can't
+        // open, if it can't (DEV-1675). Verisense has no such settings.
+        itemEventChannel.setVisible(true);
         if(selectedDeviceAddress != null){
             ShimmerDevice device = mService.getShimmer(selectedDeviceAddress);
             if(device instanceof VerisenseDevice) {
+                itemEventChannel.setVisible(false);
                 item1.setVisible(true);
                 item2.setVisible(true);
                 item3.setVisible(true);
@@ -537,6 +548,16 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
 
             builder.show();
             return true;
+        }else if(id == R.id.event_channel_settings){
+            ShimmerDevice shimmerDevice = selectedDeviceAddress == null ? null : mService.getShimmer(selectedDeviceAddress);
+            String whyNot = EventChannelSettings.whyNotNow(shimmerDevice);
+            if (whyNot != null) {
+                Toast.makeText(this, whyNot, Toast.LENGTH_LONG).show();
+            } else {
+                showEventChannelSettings((ShimmerObject) shimmerDevice);
+            }
+            return true;
+
         }else if(id == R.id.low_power_mode){
             if (selectedDeviceAddress==null){
                 return true;
@@ -792,6 +813,144 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
 
             }
         }
+    }
+
+    /**
+     * The event channel's settings (configuration byte 232, DEV-1675): what starts and stops SD
+     * logging, and whether the button's presses and the TTL input's edges are recorded as event
+     * markers. The rules are EventChannelSettings', the same as Consensys's.
+     */
+    private void showEventChannelSettings(final ShimmerObject shimmerDevice) {
+        final ShimmerObject clone = (ShimmerObject) shimmerDevice.deepClone();
+        if (clone == null) {
+            return;
+        }
+        final boolean bluetoothOnlyAllowed = EventChannelSettings.isBluetoothOnlyAllowed(clone);
+        final StartStop[] startStop = {EventChannelSettings.startStopOf(clone)};
+        final boolean[] buttonPresses = {EventChannelSettings.isRecordingButtonPresses(clone)};
+        final boolean[] ttlInput = {EventChannelSettings.isRecordingTtlInput(clone)};
+        final boolean[] updating = {false};
+
+        float density = getResources().getDisplayMetrics().density;
+        int padding = (int) (20 * density);
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(padding, padding / 2, padding, 0);
+
+        TextView startStopLabel = new TextView(this);
+        startStopLabel.setText("Start/Stop logging with");
+        layout.addView(startStopLabel);
+
+        final RadioGroup radioGroup = new RadioGroup(this);
+        final StartStop[] choices = {StartStop.BUTTON_SINGLE_PRESS, StartStop.BUTTON_DOUBLE_PRESS, StartStop.UNDOCK, StartStop.BLUETOOTH_ONLY};
+        final String[] labels = {"Button: single press", "Button: double press", "Undock", "Bluetooth only"};
+        final RadioButton[] radioButtons = new RadioButton[choices.length];
+        for (int i = 0; i < choices.length; i++) {
+            radioButtons[i] = new RadioButton(this);
+            radioButtons[i].setId(View.generateViewId());
+            radioButtons[i].setText(labels[i]);
+            radioGroup.addView(radioButtons[i]);
+        }
+        RadioButton bluetoothOnly = radioButtons[3];
+        if (!bluetoothOnlyAllowed) {
+            bluetoothOnly.setEnabled(false);
+            bluetoothOnly.setText("Bluetooth only (not with SD sync or Bluetooth off)");
+        }
+        layout.addView(radioGroup);
+
+        TextView note = new TextView(this);
+        note.setText("A Bluetooth command starts and stops logging with any of these.");
+        layout.addView(note);
+
+        final CheckBox cbButtonPresses = new CheckBox(this);
+        cbButtonPresses.setText("Button presses as event markers");
+        cbButtonPresses.setVisibility(EventChannelSettings.isButtonPressRecordingSupported(clone) ? View.VISIBLE : View.GONE);
+        layout.addView(cbButtonPresses);
+
+        final CheckBox cbTtlInput = new CheckBox(this);
+        cbTtlInput.setText("TTL input as event markers");
+        cbTtlInput.setVisibility(EventChannelSettings.isTtlInputSupported(clone) ? View.VISIBLE : View.GONE);
+        layout.addView(cbTtlInput);
+
+        // Shows the choice and the toggles as they stand, without their listeners firing
+        final Runnable refresh = new Runnable() {
+            @Override
+            public void run() {
+                updating[0] = true;
+                radioGroup.clearCheck();
+                for (int i = 0; i < choices.length; i++) {
+                    if (choices[i] == startStop[0]) {
+                        radioButtons[i].setChecked(true);
+                    }
+                }
+                cbButtonPresses.setChecked(buttonPresses[0]);
+                cbTtlInput.setChecked(ttlInput[0]);
+                updating[0] = false;
+            }
+        };
+
+        radioGroup.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(RadioGroup group, int checkedId) {
+                if (updating[0]) {
+                    return;
+                }
+                for (int i = 0; i < choices.length; i++) {
+                    if (radioButtons[i].getId() == checkedId) {
+                        startStop[0] = choices[i];
+                    }
+                }
+                // A single press cannot also record its presses
+                buttonPresses[0] = EventChannelSettings.buttonPressesAfter(startStop[0], buttonPresses[0]);
+                refresh.run();
+            }
+        });
+        cbButtonPresses.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                if (updating[0]) {
+                    return;
+                }
+                buttonPresses[0] = isChecked;
+                startStop[0] = EventChannelSettings.allowed(startStop[0], buttonPresses[0], bluetoothOnlyAllowed);
+                refresh.run();
+            }
+        });
+        cbTtlInput.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                if (!updating[0]) {
+                    ttlInput[0] = isChecked;
+                }
+            }
+        });
+
+        // A Shimmer set to Bluetooth only before SD sync or Bluetooth off was turned on
+        startStop[0] = EventChannelSettings.allowed(startStop[0], buttonPresses[0], bluetoothOnlyAllowed);
+        refresh.run();
+
+        new AlertDialog.Builder(this)
+                .setTitle("Start/Stop and Event Markers")
+                .setView(layout)
+                .setCancelable(false)
+                .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int id) {
+                        // It may have started streaming or logging, or gone, while the dialog was open
+                        String whyNot = EventChannelSettings.whyNotNow(mService.getShimmer(shimmerDevice.getMacId()));
+                        if (whyNot != null) {
+                            Toast.makeText(MainActivity.this, "Not written. " + whyNot, Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        EventChannelSettings.apply(clone, startStop[0], buttonPresses[0], ttlInput[0]);
+                        AssembleShimmerConfig.generateSingleShimmerConfig(clone, Configuration.COMMUNICATION_TYPE.BLUETOOTH);
+                        mService.getBluetoothManager().configureShimmer(clone);
+                    }
+                })
+                .setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int id) {
+                        dialog.dismiss();
+                    }
+                }).show();
     }
 
     public class SectionsPagerAdapter1 extends FragmentStatePagerAdapter {
