@@ -826,6 +826,8 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
             return;
         }
         final boolean bluetoothOnlyAllowed = EventChannelSettings.isBluetoothOnlyAllowed(clone);
+        // A button start the Shimmer pairs with an undock start, which a button choice keeps
+        final boolean alsoStartingOnUndock = EventChannelSettings.isAlsoStartingOnUndock(clone);
         final StartStop[] startStop = {EventChannelSettings.startStopOf(clone)};
         final boolean[] buttonPresses = {EventChannelSettings.isRecordingButtonPresses(clone)};
         final boolean[] ttlInput = {EventChannelSettings.isRecordingTtlInput(clone)};
@@ -836,6 +838,17 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(padding, padding / 2, padding, 0);
+
+        // What the dialog cannot show as the Shimmer has it: logging off, a Bluetooth only that
+        // cannot stay, or a button start paired with an undock start
+        String openingNote = EventChannelSettings.noteOnOpening(clone);
+        if (openingNote != null) {
+            TextView openingNoteView = new TextView(this);
+            openingNoteView.setText(openingNote);
+            openingNoteView.setTypeface(null, android.graphics.Typeface.BOLD);
+            openingNoteView.setPadding(0, 0, 0, padding / 2);
+            layout.addView(openingNoteView);
+        }
 
         TextView startStopLabel = new TextView(this);
         startStopLabel.setText("Start/Stop logging with");
@@ -912,7 +925,7 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
                     return;
                 }
                 buttonPresses[0] = isChecked;
-                startStop[0] = EventChannelSettings.allowed(startStop[0], buttonPresses[0], bluetoothOnlyAllowed);
+                startStop[0] = EventChannelSettings.allowed(startStop[0], buttonPresses[0], bluetoothOnlyAllowed, alsoStartingOnUndock);
                 refresh.run();
             }
         });
@@ -926,7 +939,7 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
         });
 
         // A Shimmer set to Bluetooth only before SD sync or Bluetooth off was turned on
-        startStop[0] = EventChannelSettings.allowed(startStop[0], buttonPresses[0], bluetoothOnlyAllowed);
+        startStop[0] = EventChannelSettings.allowed(startStop[0], buttonPresses[0], bluetoothOnlyAllowed, alsoStartingOnUndock);
         refresh.run();
 
         new AlertDialog.Builder(this)

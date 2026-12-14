@@ -138,7 +138,7 @@ public class AAPI_00014_EventChannelSettingsTest {
 		assertEquals("a single press can't record its presses", 0x02, EventChannelSettings.byteFor(StartStop.BUTTON_SINGLE_PRESS, true, false));
 	}
 
-	/** mDurance: the button no longer starts or stops logging */
+	/** Disabling the button: it no longer starts or stops logging, and only a Bluetooth command does */
 	@Test
 	public void buttonDisabled() {
 		TestShimmer shimmer = shimmer3r(1, 1, 26);
@@ -148,7 +148,7 @@ public class AAPI_00014_EventChannelSettingsTest {
 		assertTrue("byte 217's userButtonEnable stays on, so older hosts don't read an undock start", shimmer.isButtonStart());
 	}
 
-	/** NeuroSmart: a double press starts and stops logging, and every press is an event marker */
+	/** A double press starts and stops logging, and every press is an event marker */
 	@Test
 	public void doublePressWithPresses() {
 		TestShimmer shimmer = shimmer3r(1, 1, 26);
@@ -173,6 +173,82 @@ public class AAPI_00014_EventChannelSettingsTest {
 				}
 			}
 		}
+	}
+
+	/**
+	 * A button start that the Shimmer pairs with an undock start (0x0A, 0x0B, 0x0C, and with the
+	 * TTL input 0x2B), which the dialog has no choice for: it reads as the button choice, and
+	 * writing that choice back, with or without a toggle changed, keeps the undock start.
+	 */
+	@Test
+	public void aButtonStartKeepsItsUndockStart() {
+		for(int value:new int[] {0x0A, 0x0B, 0x0C, 0x2B}) {
+			String what = "0x" + Integer.toHexString(value);
+			TestShimmer shimmer = shimmer3r(1, 1, 26);
+			shimmer.setButtonLogMode(value & ButtonLogMode.MASK_BUTTON_MODE, ButtonLogMode.LOG_TRIGGERS_HOST_OR_UNDOCK, (value & ButtonLogMode.MASK_TTL_INPUT)!=0);
+			assertEquals(what, value, shimmer.getButtonLogModeCorrected());
+			assertTrue(what, EventChannelSettings.isAlsoStartingOnUndock(shimmer));
+			assertNotNull(what + ": the user is told", EventChannelSettings.noteOnOpening(shimmer));
+
+			// OK with nothing changed
+			EventChannelSettings.apply(shimmer, EventChannelSettings.startStopOf(shimmer), EventChannelSettings.isRecordingButtonPresses(shimmer), EventChannelSettings.isRecordingTtlInput(shimmer));
+			assertEquals(what + " written back as read", value, shimmer.getButtonLogModeCorrected());
+
+			// OK with only TTL Input ticked
+			EventChannelSettings.apply(shimmer, EventChannelSettings.startStopOf(shimmer), EventChannelSettings.isRecordingButtonPresses(shimmer), true);
+			assertEquals(what + " with TTL Input ticked", value | ButtonLogMode.MASK_TTL_INPUT, shimmer.getButtonLogModeCorrected());
+		}
+	}
+
+	/** Choosing Undock or Bluetooth Only replaces the pairing, as the user asked; a button start with no undock start gains none */
+	@Test
+	public void theUndockStartGoesOnlyWhenChosenAway() {
+		TestShimmer paired = shimmer3r(1, 1, 26);
+		paired.setButtonLogMode(ButtonLogMode.BUTTON_MODE_DOUBLE_PRESS, ButtonLogMode.LOG_TRIGGERS_HOST_OR_UNDOCK, false);
+		EventChannelSettings.apply(paired, StartStop.BLUETOOTH_ONLY, false, false);
+		assertEquals(0x01, paired.getButtonLogModeCorrected());
+
+		paired.setButtonLogMode(ButtonLogMode.BUTTON_MODE_DOUBLE_PRESS, ButtonLogMode.LOG_TRIGGERS_HOST_OR_UNDOCK, false);
+		EventChannelSettings.apply(paired, StartStop.BUTTON_SINGLE_PRESS, false, false);
+		assertEquals("another button choice keeps it", 0x0A, paired.getButtonLogModeCorrected());
+
+		TestShimmer undockOnly = shimmer3r(1, 1, 26);
+		EventChannelSettings.apply(undockOnly, StartStop.UNDOCK, false, false);
+		EventChannelSettings.apply(undockOnly, StartStop.BUTTON_SINGLE_PRESS, false, false);
+		assertEquals("from Undock to a button choice: the button replaces it", 0x02, undockOnly.getButtonLogModeCorrected());
+	}
+
+	/** A single press that gives way to recorded presses goes to Undock where the Shimmer already starts on undock */
+	@Test
+	public void recordingPressesKeepsTheUndockStart() {
+		TestShimmer paired = shimmer3r(1, 1, 26);
+		paired.setButtonLogMode(ButtonLogMode.BUTTON_MODE_SINGLE_PRESS, ButtonLogMode.LOG_TRIGGERS_HOST_OR_UNDOCK, false);
+		StartStop moved = EventChannelSettings.allowed(StartStop.BUTTON_SINGLE_PRESS, true, true, EventChannelSettings.isAlsoStartingOnUndock(paired));
+		assertEquals(StartStop.UNDOCK, moved);
+		EventChannelSettings.apply(paired, moved, true, false);
+		assertEquals(0x0D, paired.getButtonLogModeCorrected());
+
+		assertEquals("no undock start to keep", StartStop.BLUETOOTH_ONLY, EventChannelSettings.allowed(StartStop.BUTTON_SINGLE_PRESS, true, true, false));
+		assertEquals("a double press records its presses and stays", StartStop.BUTTON_DOUBLE_PRESS, EventChannelSettings.allowed(StartStop.BUTTON_DOUBLE_PRESS, true, true, true));
+	}
+
+	// ---------- What the user is told when the settings open ----------
+
+	@Test
+	public void noteOnOpening() {
+		TestShimmer plain = shimmer3r(1, 1, 26);
+		EventChannelSettings.apply(plain, StartStop.BUTTON_DOUBLE_PRESS, true, true);
+		assertNull("a choice the settings show as it is", EventChannelSettings.noteOnOpening(plain));
+
+		TestShimmer loggingOff = shimmer3r(1, 1, 26);
+		loggingOff.setButtonLogMode(ButtonLogMode.BUTTON_MODE_RECORDED, ButtonLogMode.LOG_TRIGGERS_NONE, false);
+		assertTrue(EventChannelSettings.noteOnOpening(loggingOff).contains("SD logging is off"));
+
+		TestShimmer bluetoothOnly = shimmer3r(1, 1, 26);
+		EventChannelSettings.apply(bluetoothOnly, StartStop.BLUETOOTH_ONLY, false, false);
+		assertNull("Bluetooth Only where it is allowed", EventChannelSettings.noteOnOpening(bluetoothOnly));
+		bluetoothOnly.setSyncWhenLogging(true);
+		assertTrue("SD sync turned on since", EventChannelSettings.noteOnOpening(bluetoothOnly).contains("Undock is selected instead"));
 	}
 
 	/** Logging turned off, which the dialog doesn't offer, reads as OTHER, and the toggles leave it off */

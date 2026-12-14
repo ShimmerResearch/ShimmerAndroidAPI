@@ -24,6 +24,11 @@ import com.shimmerresearch.driverUtilities.ShimmerVerDetails.HW_ID;
  * sync one.</li>
  * <li><b>TTL Input:</b> the input's edges are recorded (bit 5), with any Start/Stop choice.</li>
  * </ul>
+ * Left out, though the firmware has them: a button start paired with an undock start (log
+ * triggers 1 with button mode 2, 3 or 4), and logging turned off (log triggers 2). A Shimmer set
+ * to either keeps it until the user chooses otherwise: a button choice keeps the undock start
+ * ({@link #isAlsoStartingOnUndock}), the two toggles leave logging off, and
+ * {@link #noteOnOpening} is what the app tells the user about it.
  * A Bluetooth command starts and stops logging with every choice; the choice is what else does.
  * Setting the byte also holds userButtonEnable (byte 217 bit 5) at the choice's nearest
  * equivalent, which the driver does, so older hosts read it right.
@@ -116,6 +121,45 @@ public final class EventChannelSettings {
 		return !shimmer.isDisableBluetooth() && !shimmer.isSyncWhenLogging();
 	}
 
+	/**
+	 * Whether the Shimmer pairs a button start with an undock start: a press, or a double press,
+	 * starts and stops logging, and so does leaving the dock (byte 232 0x0A, 0x0B and 0x0C, each
+	 * with or without the TTL input). There is no choice for the pairing. It reads as its button
+	 * choice, and a button choice keeps the undock start ({@link #apply}).
+	 */
+	public static boolean isAlsoStartingOnUndock(ShimmerObject shimmer) {
+		return isButtonChoice(startStopOf(shimmer))
+				&& ButtonLogMode.getLogTriggers(shimmer.getButtonLogModeCorrected())==ButtonLogMode.LOG_TRIGGERS_HOST_OR_UNDOCK;
+	}
+
+	private static boolean isButtonChoice(StartStop startStop) {
+		return startStop==StartStop.BUTTON_SINGLE_PRESS || startStop==StartStop.BUTTON_DOUBLE_PRESS;
+	}
+
+	/**
+	 * What to tell the user when the settings open on a Shimmer whose own setting they cannot show
+	 * as it is, or null where they can:
+	 * <ul>
+	 * <li>logging is off, so no choice is selected, and choosing one turns it back on;</li>
+	 * <li>it is set to Bluetooth Only where that is no longer allowed, so Undock is selected
+	 * instead ({@link #allowed});</li>
+	 * <li>its button start is paired with an undock start, which a button choice keeps.</li>
+	 * </ul>
+	 */
+	public static String noteOnOpening(ShimmerObject shimmer) {
+		StartStop startStop = startStopOf(shimmer);
+		if(startStop==StartStop.OTHER) {
+			return "SD logging is off on this Shimmer. Choosing an option below turns it back on.";
+		}
+		if(startStop==StartStop.BLUETOOTH_ONLY && !isBluetoothOnlyAllowed(shimmer)) {
+			return "This Shimmer is set to Bluetooth only, which cannot start logging with SD sync on or Bluetooth off. Undock is selected instead, and OK writes it.";
+		}
+		if(isAlsoStartingOnUndock(shimmer)) {
+			return "This Shimmer also starts logging when it leaves the dock. A button choice keeps that. Undock or Bluetooth only replaces it.";
+		}
+		return null;
+	}
+
 	/** The Start/Stop choice a Shimmer's byte 232 amounts to, as the firmware will act on it */
 	public static StartStop startStopOf(ShimmerObject shimmer) {
 		int value = shimmer.getButtonLogModeCorrected();
@@ -153,8 +197,18 @@ public final class EventChannelSettings {
 	 * choice as it is. A double press can record its presses, so it stays.
 	 */
 	public static StartStop allowed(StartStop startStop, boolean buttonPresses, boolean bluetoothOnlyAllowed) {
+		return allowed(startStop, buttonPresses, bluetoothOnlyAllowed, false);
+	}
+
+	/**
+	 * As {@link #allowed(StartStop, boolean, boolean)}, for a Shimmer whose button start is paired
+	 * with an undock start ({@link #isAlsoStartingOnUndock}): a single press that gives way to its
+	 * presses being recorded moves to Undock, where leaving the dock already starts logging,
+	 * not to Bluetooth Only, which would drop that start.
+	 */
+	public static StartStop allowed(StartStop startStop, boolean buttonPresses, boolean bluetoothOnlyAllowed, boolean alsoStartingOnUndock) {
 		if(startStop==StartStop.BUTTON_SINGLE_PRESS && buttonPresses) {
-			return bluetoothOnlyAllowed ? StartStop.BLUETOOTH_ONLY : StartStop.UNDOCK;
+			return bluetoothOnlyAllowed && !alsoStartingOnUndock ? StartStop.BLUETOOTH_ONLY : StartStop.UNDOCK;
 		}
 		if(startStop==StartStop.BLUETOOTH_ONLY && !bluetoothOnlyAllowed) {
 			return StartStop.UNDOCK;
@@ -184,7 +238,11 @@ public final class EventChannelSettings {
 		return startStop==StartStop.UNDOCK ? ButtonLogMode.LOG_TRIGGERS_HOST_OR_UNDOCK : ButtonLogMode.LOG_TRIGGERS_HOST;
 	}
 
-	/** Byte 232 for a choice, as the firmware keeps it. A single press with Button Presses is not a choice ({@link #allowed}): the presses are dropped. */
+	/**
+	 * Byte 232 for a choice, as the firmware keeps it, on a Shimmer with no undock start to keep
+	 * ({@link #apply} keeps one). A single press with Button Presses is not a choice
+	 * ({@link #allowed}): the presses are dropped.
+	 */
 	public static int byteFor(StartStop startStop, boolean buttonPresses, boolean ttlInput) {
 		return ButtonLogMode.encode(buttonModeFor(startStop, buttonPresses), logTriggersFor(startStop), ttlInput);
 	}
@@ -192,6 +250,9 @@ public final class EventChannelSettings {
 	/**
 	 * Sets a choice on a Shimmer, normally a clone that is then written to the device. OTHER keeps
 	 * the Shimmer's own log triggers (logging off) and sets only the button mode and the TTL input.
+	 * A button choice keeps an undock start the Shimmer pairs with its button start
+	 * ({@link #isAlsoStartingOnUndock}), so opening the settings and pressing OK, or changing only
+	 * a toggle, never drops it. Undock and Bluetooth Only replace it.
 	 */
 	public static void apply(ShimmerObject shimmer, StartStop startStop, boolean buttonPresses, boolean ttlInput) {
 		if(startStop==StartStop.OTHER) {
@@ -199,6 +260,10 @@ public final class EventChannelSettings {
 			shimmer.setTtlInputEnabled(ttlInput);
 			return;
 		}
-		shimmer.setButtonLogMode(buttonModeFor(startStop, buttonPresses), logTriggersFor(startStop), ttlInput);
+		int logTriggers = logTriggersFor(startStop);
+		if(isButtonChoice(startStop) && isAlsoStartingOnUndock(shimmer)) {
+			logTriggers = ButtonLogMode.LOG_TRIGGERS_HOST_OR_UNDOCK;
+		}
+		shimmer.setButtonLogMode(buttonModeFor(startStop, buttonPresses), logTriggers, ttlInput);
 	}
 }
