@@ -831,7 +831,6 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
         final StartStop[] startStop = {EventChannelSettings.startStopOf(clone)};
         final boolean[] buttonPresses = {EventChannelSettings.isRecordingButtonPresses(clone)};
         final boolean[] ttlInput = {EventChannelSettings.isRecordingTtlInput(clone)};
-        final boolean[] updating = {false};
 
         float density = getResources().getDisplayMetrics().density;
         int padding = (int) (20 * density);
@@ -885,56 +884,55 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
         cbTtlInput.setVisibility(EventChannelSettings.isTtlInputSupported(clone) ? View.VISIBLE : View.GONE);
         layout.addView(cbTtlInput);
 
-        // Shows the choice and the toggles as they stand, without their listeners firing
+        // Shows the choice and the toggles as they stand. The selection is set only through the
+        // RadioGroup: setting a RadioButton from inside the group's own change callbacks leaves the
+        // group out of step, so two options showed as selected and a tap could fail to reach
+        // startStop, and OK then wrote a choice the dialog no longer showed.
         final Runnable refresh = new Runnable() {
             @Override
             public void run() {
-                updating[0] = true;
-                radioGroup.clearCheck();
+                int checkedId = -1;
                 for (int i = 0; i < choices.length; i++) {
                     if (choices[i] == startStop[0]) {
-                        radioButtons[i].setChecked(true);
+                        checkedId = radioButtons[i].getId();
                     }
+                }
+                if (checkedId == -1) {
+                    radioGroup.clearCheck();
+                } else if (radioGroup.getCheckedRadioButtonId() != checkedId) {
+                    radioGroup.check(checkedId);
                 }
                 cbButtonPresses.setChecked(buttonPresses[0]);
                 cbTtlInput.setChecked(ttlInput[0]);
-                updating[0] = false;
             }
         };
 
-        radioGroup.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
+        // Click listeners, not change listeners: a click comes only from the user, after the
+        // widget has changed, so refresh never runs inside a change callback
+        for (int i = 0; i < choices.length; i++) {
+            final StartStop choice = choices[i];
+            radioButtons[i].setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    startStop[0] = choice;
+                    // A single press cannot also record its presses
+                    buttonPresses[0] = EventChannelSettings.buttonPressesAfter(startStop[0], buttonPresses[0]);
+                    refresh.run();
+                }
+            });
+        }
+        cbButtonPresses.setOnClickListener(new View.OnClickListener() {
             @Override
-            public void onCheckedChanged(RadioGroup group, int checkedId) {
-                if (updating[0]) {
-                    return;
-                }
-                for (int i = 0; i < choices.length; i++) {
-                    if (radioButtons[i].getId() == checkedId) {
-                        startStop[0] = choices[i];
-                    }
-                }
-                // A single press cannot also record its presses
-                buttonPresses[0] = EventChannelSettings.buttonPressesAfter(startStop[0], buttonPresses[0]);
-                refresh.run();
-            }
-        });
-        cbButtonPresses.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                if (updating[0]) {
-                    return;
-                }
-                buttonPresses[0] = isChecked;
+            public void onClick(View v) {
+                buttonPresses[0] = cbButtonPresses.isChecked();
                 startStop[0] = EventChannelSettings.allowed(startStop[0], buttonPresses[0], bluetoothOnlyAllowed, alsoStartingOnUndock);
                 refresh.run();
             }
         });
-        cbTtlInput.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+        cbTtlInput.setOnClickListener(new View.OnClickListener() {
             @Override
-            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                if (!updating[0]) {
-                    ttlInput[0] = isChecked;
-                }
+            public void onClick(View v) {
+                ttlInput[0] = cbTtlInput.isChecked();
             }
         });
 
