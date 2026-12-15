@@ -353,7 +353,8 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
             ShimmerDevice device = mService.getShimmer(selectedDeviceAddress);
             if(device instanceof VerisenseDevice) {
                 itemEventChannel.setVisible(false);
-                item1.setVisible(true);
+                // The Verisense Sync tab exists only in a non-public build (DEV-1744)
+                item1.setVisible(dataSyncFragment != null);
                 item2.setVisible(true);
                 item3.setVisible(true);
                 item4.setVisible(false);
@@ -727,7 +728,7 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
 
-            if (resultCode == RESULT_OK && requestCode == PERMISSION_FILE_REQUEST_VERISENSE) {
+            if (resultCode == RESULT_OK && requestCode == PERMISSION_FILE_REQUEST_VERISENSE && dataSyncFragment != null) {
                 if (data != null) {
                     Uri treeUri = data.getData();
                     VerisenseDevice mDevice = (VerisenseDevice) mService.getShimmer(selectedDeviceAddress);
@@ -794,7 +795,14 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
                 //Get the Bluetooth mac address of the selected device:
                 String macAdd = data.getStringExtra(EXTRA_DEVICE_ADDRESS);
                 String deviceName = data.getStringExtra(EXTRA_DEVICE_NAME);
-                if (deviceName.contains(VerisenseDevice.VERISENSE_PREFIX)){
+                boolean isVerisense = deviceName != null && deviceName.contains(VerisenseDevice.VERISENSE_PREFIX);
+                // The public app does not support Verisense (DEV-1744, decided 2026-12-15). Its
+                // Verisense Sync tab was already left out of the public build for DEV-159.
+                if (isVerisense && appReleaseType.equals(APP_RELEASE_TYPE.PUBLIC)) {
+                    Toast.makeText(this, "Verisense is not supported in Shimmer Capture.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (isVerisense){
 
                 } else {
                     if(appReleaseType.equals(APP_RELEASE_TYPE.PUBLIC)){ //only Shimmer 3R has BT connection type popup
@@ -1129,8 +1137,10 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
                         break;
                     case STREAMING_LOGGED_DATA:
                         Toast.makeText(getApplicationContext(), "Data Sync: " + shimmerName + " " + macAddress, Toast.LENGTH_SHORT).show();
-                        dataSyncFragment.editTextTrialName.setEnabled(false);
-                        dataSyncFragment.editTextParticipantName.setEnabled(false);
+                        if (dataSyncFragment != null) {
+                            dataSyncFragment.editTextTrialName.setEnabled(false);
+                            dataSyncFragment.editTextParticipantName.setEnabled(false);
+                        }
                         break;
                     case DISCONNECTED:
                         isNumberOfConnectedDevicesChanged();
@@ -1139,7 +1149,7 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
                         break;
                 }
             }
-            else if(msg.what == Shimmer.MSG_IDENTIFIER_SYNC_PROGRESS){
+            else if(msg.what == Shimmer.MSG_IDENTIFIER_SYNC_PROGRESS && dataSyncFragment != null){
                 SyncProgressDetails mDetails = (SyncProgressDetails)((CallbackObject)msg.obj).mMyObject;
                 dataSyncFragment.TextViewPayloadIndex.setText("Current Payload Index : " + Integer.toString(mDetails.mPayloadIndex));
                 dataSyncFragment.TextViewSpeed.setText("Speed(KBps) : " + String.format("%.2f", mDetails.mTransferRateBytes/1024));
@@ -1207,7 +1217,8 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
             mService.stopStreamingAllDevices();
             signalsToPlotFragment.setDeviceNotStreamingView();
 
-            if (device instanceof VerisenseDevice) {
+            // No Verisense Sync tab in a public build, so nothing to fill in (DEV-1744)
+            if (device instanceof VerisenseDevice && dataSyncFragment != null) {
                 if (dataSyncFragment.editTextParticipantName.getText().toString().isEmpty()) {
                     dataSyncFragment.editTextParticipantName.setText("Default Participant");
                 }
