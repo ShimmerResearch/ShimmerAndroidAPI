@@ -774,7 +774,14 @@ public class MainActivity extends AppCompatActivity implements ConnectedShimmers
                 //Get the Bluetooth mac address of the selected device:
                 String macAdd = data.getStringExtra(EXTRA_DEVICE_ADDRESS);
                 String deviceName = data.getStringExtra(EXTRA_DEVICE_NAME);
-                if (deviceName.contains(VerisenseDevice.VERISENSE_PREFIX)){
+                boolean isVerisense = deviceName != null && deviceName.contains(VerisenseDevice.VERISENSE_PREFIX);
+                // The public app does not support Verisense (DEV-1744, decided 2026-12-15). Its
+                // Verisense Sync tab was already left out of the public build for DEV-159.
+                if (isVerisense && appReleaseType.equals(APP_RELEASE_TYPE.PUBLIC)) {
+                    Toast.makeText(this, "Verisense is not supported in Shimmer Capture.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (isVerisense){
 
                 } else {
                     if(appReleaseType.equals(APP_RELEASE_TYPE.PUBLIC)){ //only Shimmer 3R has BT connection type popup
